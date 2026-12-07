@@ -483,17 +483,23 @@ class InvoiceController extends Controller
         }
 
         $nextInvoiceNumber = $store->invoice_number + 1;
+        $nextProformaNumber = $store->proforma_number + 1;
+        $isProforma = $isProforma && !$isDraft;
+        $numberToCheck = $isProforma ? $nextProformaNumber : $nextInvoiceNumber;
+
         do {
-            $invoiceNumber = $store->invoice_prefix
-                ? $store->invoice_prefix . '-' . str_pad($nextInvoiceNumber, 6, '0', STR_PAD_LEFT)
-                : str_pad($nextInvoiceNumber, 6, '0', STR_PAD_LEFT);
+            $invoiceNumber = $isProforma
+                ? 'PRO-' . str_pad($numberToCheck, 6, '0', STR_PAD_LEFT)
+                : ($store->invoice_prefix
+                    ? $store->invoice_prefix . '-' . str_pad($numberToCheck, 6, '0', STR_PAD_LEFT)
+                    : str_pad($numberToCheck, 6, '0', STR_PAD_LEFT));
 
             $exists = Invoice::where('store_id', $request->store_id)
                 ->where('invoice_number', $invoiceNumber)
                 ->exists();
 
             if ($exists) {
-                $nextInvoiceNumber++;
+                $numberToCheck++;
             }
         } while ($exists);
 
@@ -584,9 +590,32 @@ class InvoiceController extends Controller
             return response()->json(['message' => 'No se pudo crear la factura.'], 400);
         }
 
-        if (!$isDraft) {
+        if ($request->filled('proforma_id') && !$isProforma && !$isDraft) {
+            $proforma = Invoice::where('id', $request->proforma_id)
+                ->where('organization_id', $orgId)
+                ->where('store_id', $request->store_id)
+                ->lockForUpdate()
+                ->first();
+
+            if (!$proforma || $proforma->invoice_status !== 'proforma') {
+                return response()->json(['message' => 'La proforma no existe o ya fue convertida.'], 422);
+            }
+
+            if ($proforma->converted_invoice_id) {
+                return response()->json(['message' => 'La proforma ya fue convertida.', 'invoice_id' => $proforma->converted_invoice_id], 409);
+            }
+
+            $proforma->converted_invoice_id = $invoice->id;
+            $proforma->converted_at = now();
+            $proforma->save();
+        }
+
+        if ($isProforma) {
+            $store->proforma_number = $numberToCheck;
+            $store->save();
+        } elseif (!$isDraft) {
             // Actualizar número de factura al consecutivo utilizado
-            $store->invoice_number = $nextInvoiceNumber;
+            $store->invoice_number = $numberToCheck;
             $store->save();
         }
 
