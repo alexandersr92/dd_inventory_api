@@ -33,6 +33,7 @@ class Store extends Model
         'print_note',
         'print_width',
         'invoice_number',
+        'proforma_number',
         'invoice_prefix',
         'print_json',
     ];

@@ -41,6 +41,7 @@ class Invoice extends Model
         'is_offline',
         'offline_number',
         'converted_at',
+        'converted_invoice_id',
     ];
 
     protected $casts = [
