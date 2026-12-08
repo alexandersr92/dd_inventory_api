@@ -94,6 +94,10 @@ class InvoiceProformaTest extends TestCase
         $this->assertNotNull($invoice);
         $this->assertEquals('proforma', $invoice->invoice_status);
         $this->assertEquals('proforma', $invoice->invoice_type);
+        $this->assertSame('PRO-000001', $invoice->invoice_number);
+        $store->refresh();
+        $this->assertSame(0, (int) $store->invoice_number);
+        $this->assertSame(1, (int) $store->proforma_number);
         $this->assertNull($invoice->cash_session_id);
 
         // Verify stock is still 10 (not reduced by 3)
