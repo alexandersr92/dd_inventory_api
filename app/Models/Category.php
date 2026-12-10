@@ -3,6 +3,7 @@
 namespace App\Models;
 
 use Illuminate\Database\Eloquent\Factories\HasFactory;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use App\Traits\Uuids;
 use App\Traits\Multitenantable;
@@ -117,7 +118,7 @@ class Category extends Model
 
         // 1. If path contains '>'
         if (str_contains($input, '>')) {
-            $parts = array_values(array_filter(array_map('trim', explode('>', $input))));
+            $parts = array_values(array_filter(array_map('trim', explode('>', $input)), 'strlen'));
             if (empty($parts)) {
                 return null;
             }
@@ -125,18 +126,8 @@ class Category extends Model
             $currentParentId = null;
             $currentCategory = null;
 
-            foreach ($parts as $index => $partName) {
-                $query = static::withoutGlobalScopes()
-                    ->where('organization_id', $organizationId)
-                    ->whereRaw('LOWER(name) = ?', [mb_strtolower($partName)]);
-
-                if ($index === 0) {
-                    $query->whereNull('parent_id');
-                } else {
-                    $query->where('parent_id', $currentParentId);
-                }
-
-                $found = $query->first();
+            foreach ($parts as $partName) {
+                $found = static::inBranch($partName, $organizationId, $currentParentId)->first();
                 if (!$found) {
                     return null;
                 }
@@ -151,7 +142,7 @@ class Category extends Model
         // 2. Exact match by name (case-insensitive)
         $candidates = static::withoutGlobalScopes()
             ->where('organization_id', $organizationId)
-            ->whereRaw('LOWER(name) = ?', [mb_strtolower($input)])
+            ->whereRaw('LOWER(TRIM(name)) = ?', [mb_strtolower($input)])
             ->get();
 
         if ($candidates->count() === 1) {
@@ -165,5 +156,47 @@ class Category extends Model
         }
 
         return $candidates->first();
+    }
+
+    public static function isValidImportPath(string $path): bool
+    {
+        foreach (explode('>', $path) as $part) {
+            $name = trim($part);
+            if ($name === '' || mb_strlen($name) > 255) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * Resolve each branch or create it inside the purchase transaction.
+     */
+    public static function findOrCreatePath(string $path, string $organizationId): self
+    {
+        $category = null;
+        foreach (explode('>', $path) as $part) {
+            $name = trim($part);
+            $parentId = $category?->id;
+            $category = static::inBranch($name, $organizationId, $parentId)->lockForUpdate()->first()
+                ?? static::create([
+                    'organization_id' => $organizationId,
+                    'parent_id' => $parentId,
+                    'name' => $name,
+                    'slug' => Str::limit(Str::slug($name), 255, ''),
+                    'status' => 'active',
+                ]);
+        }
+
+        return $category;
+    }
+
+    private static function inBranch(string $name, string $organizationId, ?string $parentId): Builder
+    {
+        return static::withoutGlobalScopes()
+            ->where('organization_id', $organizationId)
+            ->where('parent_id', $parentId)
+            ->whereRaw('LOWER(TRIM(name)) = ?', [mb_strtolower($name)]);
     }
 }

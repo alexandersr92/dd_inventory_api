@@ -17,6 +17,8 @@ use App\Exports\PurchasesTemplateExport;
 
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 use Maatwebsite\Excel\Facades\Excel;
 use App\Imports\ChunkImport;
 use Illuminate\Support\Collection; 
@@ -76,8 +78,14 @@ class PurchasesController extends Controller
     public function store(StorePurchaseRequest $request)
     {
         $this->authorize('create', Purchases::class);
-        //
 
+        $purchase = DB::transaction(fn () => $this->savePurchase($request), 3);
+
+        return response(new PurchaseResource($purchase), Response::HTTP_CREATED);
+    }
+
+    private function savePurchase(StorePurchaseRequest $request): Purchases
+    {
         $orgId = Auth::user()->organization_id;
         $userID = Auth::user()->id;
 
@@ -115,13 +123,38 @@ class PurchasesController extends Controller
             }
 
             if($product['product_id'] === null){
+                $categoryId = $product['category_id'] ?? null;
+                $categoryName = $product['category_name'] ?? null;
+                if ($categoryId === null && $categoryName !== null) {
+                    $category = Category::resolveByPathOrName($categoryName, $orgId);
+                    if ($category === null) {
+                        $this->authorize('create', Category::class);
+                        $category = Category::findOrCreatePath($categoryName, $orgId);
+                    }
+                    $categoryId = $category->id;
+                }
+
+                $brandId = $product['brand_id'] ?? null;
+                $brandName = $product['brand_name'] ?? null;
+                if ($brandId === null && $brandName !== null) {
+                    $brand = Brand::resolveByName($brandName, $orgId);
+                    if ($brand === null) {
+                        $this->authorize('create', Brand::class);
+                        $brand = Brand::lockForUpdate()->firstOrCreate(
+                            ['organization_id' => $orgId, 'name' => $brandName],
+                            ['slug' => Str::limit(Str::slug($brandName), 255, ''), 'status' => 'active'],
+                        );
+                    }
+                    $brandId = $brand->id;
+                }
+
                 $newProduct = new Product();
                 $newProduct->organization_id = $orgId;
                 if (empty($product['sku']) || str_starts_with($product['sku'], '[Auto')) {
                     $autoSku = \App\Services\SkuGeneratorService::generateForProduct(
                         $orgId,
-                        $product['category_id'] ?? null,
-                        $product['brand_id'] ?? null
+                        $categoryId,
+                        $brandId
                     );
                     $newProduct->sku = $autoSku ?: ($product['sku'] ?? '');
                 } else {
@@ -134,8 +167,8 @@ class PurchasesController extends Controller
                 $newProduct->min_stock = 0;
                 $newProduct->unit_of_measure = 'unit';
                 $newProduct->status = 'active';
-                $newProduct->category_id = $product['category_id'] ?? null;
-                $newProduct->brand_id = $product['brand_id'] ?? null;
+                $newProduct->category_id = $categoryId;
+                $newProduct->brand_id = $brandId;
                 $newProduct->save();
 
                 if ($newProduct->category_id) {
@@ -190,14 +223,8 @@ class PurchasesController extends Controller
                 ]);
             }
         }
-        //responder con los resultados
-        return response(
-            new PurchaseResource($purchase),
-            Response::HTTP_CREATED
-        );
-        
 
-
+        return $purchase;
     }
 
     /**
@@ -480,20 +507,22 @@ class PurchasesController extends Controller
             // 7. Resolver Categoría
             $resolvedCategory = null;
             if ($rawCategory !== '') {
-                $resolvedCategory = Category::resolveByPathOrName($rawCategory, $orgId);
-                if (!$resolvedCategory) {
-                    $errors[] = "Columna 'categoria' ('{$rawCategory}') no existe en la organización.";
-                    $fieldErrors['category'] = "Categoría no encontrada.";
+                if (Category::isValidImportPath($rawCategory)) {
+                    $resolvedCategory = Category::resolveByPathOrName($rawCategory, $orgId);
+                } else {
+                    $fieldErrors['category'] = 'Cada nivel de la categoría debe tener un nombre de hasta 255 caracteres.';
+                    $errors[] = $fieldErrors['category'];
                 }
             }
 
             // 8. Resolver Marca
             $resolvedBrand = null;
             if ($rawBrand !== '') {
-                $resolvedBrand = Brand::resolveByName($rawBrand, $orgId);
-                if (!$resolvedBrand) {
-                    $errors[] = "Columna 'Marca' ('{$rawBrand}') no existe en la organización.";
-                    $fieldErrors['brand'] = "Marca no encontrada.";
+                if (mb_strlen($rawBrand) <= 255) {
+                    $resolvedBrand = Brand::resolveByName($rawBrand, $orgId);
+                } else {
+                    $fieldErrors['brand'] = 'El nombre de la marca debe tener hasta 255 caracteres.';
+                    $errors[] = $fieldErrors['brand'];
                 }
             }
 
@@ -536,9 +565,9 @@ class PurchasesController extends Controller
                     'product_name' => $product ? $product->name : $name,
                     'barcode' => $barcode ?: ($product ? $product->barcode : ''),
                     'category_id' => $resolvedCategory ? $resolvedCategory->id : ($product ? $product->category_id : null),
-                    'category_name' => $resolvedCategory ? $resolvedCategory->full_path : ($product && $product->category ? $product->category->full_path : null),
+                    'category_name' => $resolvedCategory?->full_path ?? ($product ? $product->category?->full_path : ($rawCategory !== '' ? $rawCategory : null)),
                     'brand_id' => $resolvedBrand ? $resolvedBrand->id : ($product ? $product->brand_id : null),
-                    'brand_name' => $resolvedBrand ? $resolvedBrand->name : ($product && $product->brand ? $product->brand->name : null),
+                    'brand_name' => $resolvedBrand?->name ?? ($product ? $product->brand?->name : ($rawBrand !== '' ? $rawBrand : null)),
                     'supplier_id' => $resolvedSupplier ? $resolvedSupplier->id : null,
                     'supplier_name' => $resolvedSupplier ? $resolvedSupplier->name : null,
                     'price' => (float)$cleanPrice,

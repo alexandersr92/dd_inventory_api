@@ -12,11 +12,13 @@ use App\Models\InventoryDetail;
 use App\Models\Supplier;
 use App\Models\User;
 use App\Services\TenantManager;
+use App\Services\SkuGeneratorService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
 use Laravel\Sanctum\Sanctum;
 use Tests\TestCase;
 use Maatwebsite\Excel\Facades\Excel;
+use PhpOffice\PhpSpreadsheet\IOFactory;
 
 class CategoryBrandExcelBulkTest extends TestCase
 {
@@ -204,6 +206,39 @@ class CategoryBrandExcelBulkTest extends TestCase
         $res = $this->get('/api/v1/purchases/template');
         $res->assertOk();
         $this->assertStringContainsString('spreadsheet', $res->headers->get('content-type'));
+        $workbook = IOFactory::createReader('Xlsx')->load($res->baseResponse->getFile()->getPathname());
+        $this->assertSame(
+            ['Código', 'categoria', 'Marca', 'Nombre', 'Codigo Barra', 'Precio', 'Cantidad', 'Costo', 'Proveedor'],
+            $workbook->getSheetByName('Productos')->rangeToArray('A1:I1')[0]
+        );
+        $this->assertSame('I', $workbook->getSheetByName('Productos')->getHighestDataColumn());
+        $instructions = $workbook->getSheetByName('Instrucciones');
+        $this->assertSame('Sí', $instructions->getCell('B2')->getValue());
+        $this->assertNotContains(['Total'], $instructions->rangeToArray('A2:A10'));
+
+        SkuGeneratorService::getOrCreateConfig($this->organization->id)->update(['enabled' => true]);
+        $enabled = $this->get('/api/v1/purchases/template')->assertOk();
+        $enabledWorkbook = IOFactory::createReader('Xlsx')->load($enabled->baseResponse->getFile()->getPathname());
+        $this->assertSame('No', $enabledWorkbook->getSheetByName('Instrucciones')->getCell('B2')->getValue());
+    }
+
+    public function test_purchase_upload_without_total_requires_sku_only_when_auto_generation_is_disabled(): void
+    {
+        Sanctum::actingAs($this->user);
+        $csv = "Código,Nombre,Precio,Cantidad,Costo\n,Producto de prueba,30,5,10\n";
+
+        $this->postJson('/api/v1/purchases/upload', [
+            'file' => UploadedFile::fake()->createWithContent('compras.csv', $csv),
+        ])->assertOk()->assertJsonPath('invalid.0.field_errors.sku', 'Código (SKU) requerido.');
+
+        SkuGeneratorService::getOrCreateConfig($this->organization->id)->update(['enabled' => true]);
+
+        $this->postJson('/api/v1/purchases/upload', [
+            'file' => UploadedFile::fake()->createWithContent('compras.csv', $csv),
+        ])->assertOk()
+            ->assertJsonCount(0, 'invalid')
+            ->assertJsonPath('valid_new.0.sku', '[Auto]')
+            ->assertJsonPath('valid_new.0.total', 50);
     }
 
     public function test_purchases_excel_upload_and_resolution(): void
@@ -263,10 +298,78 @@ class CategoryBrandExcelBulkTest extends TestCase
         // Check invalid row errors
         $this->assertCount(1, $invalid);
         $this->assertEquals(3, $invalid[0]['row']);
-        $this->assertArrayHasKey('category', $invalid[0]['field_errors']);
-        $this->assertArrayHasKey('brand', $invalid[0]['field_errors']);
+        $this->assertArrayNotHasKey('category', $invalid[0]['field_errors']);
+        $this->assertArrayNotHasKey('brand', $invalid[0]['field_errors']);
         $this->assertArrayHasKey('supplier', $invalid[0]['field_errors']);
         $this->assertArrayHasKey('total', $invalid[0]['field_errors']);
+        $this->assertDatabaseMissing('categories', ['organization_id' => $this->organization->id, 'name' => 'Inexistente']);
+        $this->assertDatabaseMissing('brands', ['organization_id' => $this->organization->id, 'name' => 'NoExiste']);
+    }
+
+    public function test_purchase_import_creates_and_reuses_missing_category_path_and_brand_on_save(): void
+    {
+        Sanctum::actingAs($this->user);
+
+        $rootCategory = Category::create([
+            'organization_id' => $this->organization->id,
+            'name' => 'Hogar',
+        ]);
+        $supplier = Supplier::factory()->create(['organization_id' => $this->organization->id]);
+        SkuGeneratorService::getOrCreateConfig($this->organization->id)->update([
+            'enabled' => true,
+            'pattern' => '{categoria}-{marca}-{consecutivo:3}',
+        ]);
+
+        $csv = "Código,categoria,Marca,Nombre,Precio,Cantidad,Costo\n"
+            . ",Hogar > Cocina > Sartenes,Casa Norte,Sartén grande,30,2,10\n"
+            . ",hogar > cocina > sartenes,casa norte,Sartén pequeña,20,1,8\n";
+
+        $preview = $this->postJson('/api/v1/purchases/upload', [
+            'file' => UploadedFile::fake()->createWithContent('compras.csv', $csv),
+        ])->assertOk()
+            ->assertJsonCount(0, 'invalid')
+            ->assertJsonCount(2, 'valid_new')
+            ->assertJsonPath('valid_new.0.category_id', null)
+            ->assertJsonPath('valid_new.0.category_name', 'Hogar > Cocina > Sartenes')
+            ->assertJsonPath('valid_new.0.brand_id', null)
+            ->assertJsonPath('valid_new.0.brand_name', 'Casa Norte');
+
+        $this->assertDatabaseMissing('categories', ['organization_id' => $this->organization->id, 'name' => 'Cocina']);
+        $this->assertDatabaseMissing('brands', ['organization_id' => $this->organization->id, 'name' => 'Casa Norte']);
+
+        $purchase = [
+            'store_id' => $this->store->id,
+            'supplier_id' => $supplier->id,
+            'inventory_id' => $this->inventory->id,
+            'total' => 28,
+            'total_items' => 3,
+            'purchase_date' => now()->toDateString(),
+            'products' => $preview->json('valid_new'),
+        ];
+
+        $invalidPurchase = $purchase;
+        $invalidPurchase['products'][1]['brand_name'] = null;
+        $this->postJson('/api/v1/purchases', $invalidPurchase)
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors('brand_id');
+        $this->assertDatabaseMissing('categories', ['organization_id' => $this->organization->id, 'name' => 'Cocina']);
+        $this->assertDatabaseMissing('brands', ['organization_id' => $this->organization->id, 'name' => 'Casa Norte']);
+
+        $this->postJson('/api/v1/purchases', $purchase)->assertCreated();
+
+        $kitchen = Category::where('parent_id', $rootCategory->id)->sole();
+        $category = Category::where('parent_id', $kitchen->id)->sole();
+        $brand = Brand::where('organization_id', $this->organization->id)->sole();
+        $this->assertSame('Hogar > Cocina > Sartenes', $category->full_path);
+        $this->assertSame('Casa Norte', $brand->name);
+        foreach (['SAR-CAS-001', 'SAR-CAS-002'] as $sku) {
+            $this->assertDatabaseHas('products', [
+                'organization_id' => $this->organization->id,
+                'sku' => $sku,
+                'category_id' => $category->id,
+                'brand_id' => $brand->id,
+            ]);
+        }
     }
 
     public function test_purchases_store_assigns_category_and_brand_to_new_product(): void

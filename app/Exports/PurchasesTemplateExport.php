@@ -4,6 +4,7 @@ namespace App\Exports;
 
 use App\Models\Category;
 use App\Models\Brand;
+use App\Models\ProductSkuSetting;
 use App\Models\Supplier;
 use Maatwebsite\Excel\Concerns\WithMultipleSheets;
 use Maatwebsite\Excel\Concerns\FromArray;
@@ -23,6 +24,9 @@ class PurchasesTemplateExport implements WithMultipleSheets
 
     public function sheets(): array
     {
+        $autoSkuEnabled = (bool) ProductSkuSetting::where('organization_id', $this->organizationId)
+            ->value('enabled');
+
         return [
             new class implements FromArray, WithTitle, WithHeadings, WithStyles {
                 public function title(): string
@@ -41,7 +45,6 @@ class PurchasesTemplateExport implements WithMultipleSheets
                         'Precio',
                         'Cantidad',
                         'Costo',
-                        'Total',
                         'Proveedor',
                     ];
                 }
@@ -58,7 +61,6 @@ class PurchasesTemplateExport implements WithMultipleSheets
                             25.00,
                             10,
                             12.00,
-                            120.00,
                             'Proveedor Demo',
                         ],
                     ];
@@ -66,14 +68,18 @@ class PurchasesTemplateExport implements WithMultipleSheets
 
                 public function styles(Worksheet $sheet)
                 {
-                    $sheet->getStyle('A1:J1')->getFont()->setBold(true);
-                    foreach (range('A', 'J') as $col) {
+                    $sheet->getStyle('A1:I1')->getFont()->setBold(true);
+                    foreach (range('A', 'I') as $col) {
                         $sheet->getColumnDimension($col)->setAutoSize(true);
                     }
                 }
             },
 
-            new class implements FromArray, WithTitle, WithHeadings, WithStyles {
+            new class($autoSkuEnabled) implements FromArray, WithTitle, WithHeadings, WithStyles {
+                public function __construct(private bool $autoSkuEnabled)
+                {
+                }
+
                 public function title(): string
                 {
                     return 'Instrucciones';
@@ -91,15 +97,20 @@ class PurchasesTemplateExport implements WithMultipleSheets
                 public function array(): array
                 {
                     return [
-                        ['Código', 'Sí', 'Código SKU del producto. Debe ser único en la organización.'],
-                        ['categoria', 'No', 'Nombre o ruta completa de la categoría (ej. "Ropa > Camisas"). Debe existir en el sistema.'],
-                        ['Marca', 'No', 'Nombre de la marca del producto. Debe existir en el sistema.'],
+                        [
+                            'Código',
+                            $this->autoSkuEnabled ? 'No' : 'Sí',
+                            $this->autoSkuEnabled
+                                ? 'Para un producto nuevo, déjalo vacío si quieres generar el SKU automáticamente. Para identificar uno existente, usa su SKU.'
+                                : 'La generación automática está desactivada. Ingresa el SKU del producto.',
+                        ],
+                        ['categoria', 'No', 'Nombre o ruta de la categoría (ej. "Ropa > Camisas"). Para productos nuevos, se crean los niveles que falten al guardar la compra.'],
+                        ['Marca', 'No', 'Nombre de la marca. Para productos nuevos, se crea al guardar la compra si aún no existe.'],
                         ['Nombre', 'Sí (nuevos)', 'Nombre descriptivo del producto. Obligatorio si el SKU no está registrado aún.'],
                         ['Codigo Barra', 'No', 'Código de barras numérico o alfanumérico.'],
                         ['Precio', 'Sí', 'Precio de venta al público (numérico).'],
                         ['Cantidad', 'Sí', 'Cantidad a ingresar en la compra (número mayor a 0).'],
-                        ['Costo', 'Sí', 'Costo unitario de compra (numérico mayor o igual a 0).'],
-                        ['Total', 'No', 'Opcional. Si se ingresa, debe coincidir con Cantidad × Costo.'],
+                        ['Costo', 'Sí', 'Costo unitario de compra. El sistema calcula el total como Cantidad × Costo.'],
                         ['Proveedor', 'No', 'Nombre del proveedor asignado a la compra. Debe existir en el sistema.'],
                     ];
                 }
