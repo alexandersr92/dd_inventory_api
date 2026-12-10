@@ -41,6 +41,8 @@ class StoreInvoiceRequest extends FormRequest
             'is_offline' => 'nullable|boolean',
             'offline_number' => 'nullable|string|max:30',
             'proforma_id' => 'nullable|uuid',
+            'draft_id' => 'nullable|uuid',
+            'draft_version' => 'nullable|uuid',
         ];
     }
 }

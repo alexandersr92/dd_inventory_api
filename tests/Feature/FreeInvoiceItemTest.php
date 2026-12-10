@@ -79,6 +79,14 @@ class FreeInvoiceItemTest extends TestCase
             'name' => 'Cliente Demo',
         ]);
 
+        Setting::create([
+            'organization_id' => $this->organization->id,
+            'type' => 'global',
+            'key' => 'allow_invoice_drafts',
+            'value' => 'true',
+            'options' => '[]',
+        ]);
+
         Sanctum::actingAs($this->user);
     }
 

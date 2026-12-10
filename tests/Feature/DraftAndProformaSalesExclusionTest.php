@@ -3,6 +3,8 @@
 namespace Tests\Feature;
 
 use App\Models\Client;
+use App\Models\Inventory;
+use App\Models\InventoryDetail;
 use App\Models\Invoice;
 use App\Models\InvoiceDetail;
 use App\Models\Organization;
@@ -32,6 +34,8 @@ class DraftAndProformaSalesExclusionTest extends TestCase
             'price' => 50,
             'cost' => 20,
         ]);
+        $inventory = Inventory::factory()->create(['organization_id' => $org->id, 'store_id' => $store->id]);
+        InventoryDetail::factory()->create(['inventory_id' => $inventory->id, 'product_id' => $product->id]);
 
         // 1. Factura completada (venta real: $100, 2 unidades)
         $completedInvoice = Invoice::factory()->create([
@@ -123,10 +127,10 @@ class DraftAndProformaSalesExclusionTest extends TestCase
         $salesFetch->setAccessible(true);
         $salesData = $salesFetch->invoke($salesStrategy, $org->id, []);
 
-        $this->assertEquals(100.0, (float)$salesData['ingresosTotales'], 'SalesReportStrategy no debe sumar borradores ni proformas a ingresos.');
-        $this->assertEquals(40.0, (float)$salesData['costoTotal'], 'SalesReportStrategy no debe sumar costos de borradores ni proformas.');
-        $this->assertCount(1, $salesData['productosVendidos']);
-        $this->assertEquals(2, $salesData['productosVendidos'][0]['total_vendido']);
+        $this->assertEquals(100.0, (float)$salesData['rentabilidad']['ingresos'], 'SalesReportStrategy no debe sumar borradores ni proformas a ingresos.');
+        $this->assertEquals(40.0, (float)$salesData['rentabilidad']['costo'], 'SalesReportStrategy no debe sumar costos de borradores ni proformas.');
+        $this->assertCount(1, $salesData['top_productos']);
+        $this->assertEquals(2, $salesData['top_productos'][0]['total_vendido']);
 
         // Verificación en InventoryMarginsReportStrategy
         $marginsStrategy = new InventoryMarginsReportStrategy();
@@ -134,12 +138,10 @@ class DraftAndProformaSalesExclusionTest extends TestCase
         $marginsFetch->setAccessible(true);
         $marginsData = $marginsFetch->invoke($marginsStrategy, $org->id, []);
 
-        $marginItems = collect($marginsData['items'])->keyBy('product_id');
-        $item = $marginItems->get($product->id);
-        if ($item) {
-            $this->assertEquals(2.0, (float)$item['sold_qty'], 'InventoryMarginsReportStrategy no debe sumar cantidad de borradores o proformas.');
-            $this->assertEquals(100.0, (float)$item['sold_amount'], 'InventoryMarginsReportStrategy no debe sumar monto vendido de borradores o proformas.');
-        }
+        $item = collect($marginsData)->keyBy('product_id')->get($product->id);
+        $this->assertNotNull($item);
+        $this->assertEquals(2.0, (float)$item['sold_qty'], 'InventoryMarginsReportStrategy no debe sumar cantidad de borradores o proformas.');
+        $this->assertEquals(100.0, (float)$item['sold_amount'], 'InventoryMarginsReportStrategy no debe sumar monto vendido de borradores o proformas.');
 
         // Verificación en DashboardController
         $this->setupTenantUser($user, $org);

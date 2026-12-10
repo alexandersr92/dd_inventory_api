@@ -115,6 +115,9 @@ class InvoiceController extends Controller
 
         if($invoice_status) {
             $query->where('invoice_status', $invoice_status);
+            if ($invoice_status === 'draft') {
+                $query->whereNull('converted_invoice_id');
+            }
         } else {
             $query->whereNotIn('invoice_status', ['proforma', 'draft']);
         }
@@ -303,6 +306,32 @@ class InvoiceController extends Controller
                 return response()->json([
                     'message' => 'La organización no tiene habilitada la creación de borradores.'
                 ], 422);
+            }
+        }
+
+        $draftToClose = null;
+        if ($request->filled('draft_id')) {
+            if ($isDraft) {
+                return response()->json(['message' => 'El borrador ya existe. Usa la opción de actualizarlo.'], 422);
+            }
+
+            $allowedStores = Auth::user()->allowedStoreIds();
+            if ($allowedStores !== null && !in_array($request->store_id, $allowedStores, true)) {
+                return response()->json(['message' => 'No autorizado para esta tienda.'], 403);
+            }
+
+            $draftToClose = Invoice::where('organization_id', $orgId)
+                ->where('store_id', $request->store_id)
+                ->where('invoice_status', 'draft')
+                ->lockForUpdate()
+                ->find($request->draft_id);
+
+            if (!$draftToClose || $draftToClose->converted_invoice_id !== null) {
+                return response()->json(['message' => 'El borrador ya fue facturado o ya no está disponible.'], 409);
+            }
+
+            if ($request->has('draft_version') && $request->draft_version !== data_get($draftToClose->payment_metadata, 'draft.version')) {
+                return response()->json(['message' => 'Otro usuario actualizó el borrador. Vuelve a abrirlo antes de facturar.'], 409);
             }
         }
 
@@ -588,6 +617,12 @@ class InvoiceController extends Controller
 
         if (!$invoice) {
             return response()->json(['message' => 'No se pudo crear la factura.'], 400);
+        }
+
+        if ($draftToClose) {
+            $draftToClose->converted_invoice_id = $invoice->id;
+            $draftToClose->converted_at = now();
+            $draftToClose->save();
         }
 
         if ($request->filled('proforma_id') && !$isProforma && !$isDraft) {

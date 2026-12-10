@@ -133,4 +133,20 @@ class CashSessionTotalsTest extends TestCase
 
         $this->assertEquals(75.0, $this->computeExpectedNio($session->fresh()));
     }
+
+    public function test_a_draft_referencing_the_session_does_not_count_as_cash(): void
+    {
+        $owner = User::factory()->create();
+        $org = Organization::factory()->create(['owner_id' => $owner->id, 'tenancy_type' => 'shared']);
+        TenantManager::setTenant($org);
+
+        $session = $this->makeSession($org, 100.0);
+        $this->cashInvoice($org, $session, [
+            'invoice_status' => 'draft',
+            'invoice_type' => 'draft',
+            'grand_total' => 75,
+        ]);
+
+        $this->assertEquals(100.0, $this->computeExpectedNio($session->fresh()));
+    }
 }

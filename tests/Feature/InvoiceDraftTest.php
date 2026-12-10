@@ -9,10 +9,12 @@ use App\Models\InventoryMovement;
 use App\Models\Invoice;
 use App\Models\Organization;
 use App\Models\Product;
+use App\Models\Seller;
 use App\Models\Store;
 use App\Models\User;
 use App\Services\TenantManager;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Str;
 use Laravel\Sanctum\Sanctum;
 use Tests\TestCase;
 
@@ -335,5 +337,127 @@ class InvoiceDraftTest extends TestCase
 
         $response = $this->postJson("/api/v1/invoices/drafts/{$completed->id}/convert");
         $response->assertStatus(400);
+    }
+
+    public function test_sellers_share_open_edit_and_invoice_the_same_draft(): void
+    {
+        $sellerA = $this->createSellerUser($this->store);
+        $sellerB = $this->createSellerUser($this->store);
+        $sellerC = $this->createSellerUser($this->store);
+        Sanctum::actingAs($sellerA);
+
+        $draftId = (string) Str::uuid();
+        $draftUrl = "/api/v1/invoices/drafts/{$draftId}";
+        $products = [[
+            'product_id' => $this->product->id,
+            'inventory_id' => $this->inventory->id,
+            'quantity' => 2,
+            'price' => 150,
+            'grand_total' => 300,
+        ]];
+        $payload = [
+            'draft_id' => $draftId,
+            'store_id' => $this->store->id,
+            'client_id' => $this->client->id,
+            'seller_id' => $sellerA->seller_id,
+            'payment_metadata' => [
+                'draft' => ['reference_name' => 'Mostrador 2', 'is_credit' => true, 'sell_type' => 'credito'],
+            ],
+            'products' => $products,
+        ];
+        $created = $this->postJson('/api/v1/invoices/drafts', $payload)->assertCreated()
+            ->assertJsonPath('data.id', $draftId);
+        $initialVersion = $created->json('data.draft_version');
+        $this->postJson('/api/v1/invoices/drafts', $payload)->assertOk()
+            ->assertJsonPath('data.id', $draftId);
+
+        Sanctum::actingAs($sellerB);
+        $this->getJson('/api/v1/invoices/drafts?store_id='.$this->store->id)->assertOk()
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.id', $draftId)
+            ->assertJsonPath('data.0.store_id', $this->store->id)
+            ->assertJsonPath('data.0.reference_name', 'Mostrador 2')
+            ->assertJsonPath('data.0.is_credit', true)
+            ->assertJsonPath('data.0.invoice_details.0.product_name', $this->product->name);
+        $this->getJson($draftUrl)->assertOk()->assertJsonPath('data.draft_version', $initialVersion);
+
+        $products[0]['quantity'] = 3;
+        $products[0]['grand_total'] = 450;
+        $updated = $this->putJson($draftUrl, [
+            'draft_version' => $initialVersion,
+            'invoice_note' => 'Revisado en la segunda caja',
+            'payment_metadata' => [],
+            'products' => $products,
+        ])->assertOk()->assertJsonPath('data.seller_id', $sellerA->seller_id);
+        $this->assertEquals(50, $this->inventoryDetail->fresh()->quantity);
+
+        Sanctum::actingAs($sellerC);
+        $this->putJson($draftUrl, ['draft_version' => $initialVersion, 'invoice_note' => 'Cambio obsoleto'])
+            ->assertConflict();
+        $loaded = $this->getJson($draftUrl)->assertOk()
+            ->assertJsonPath('data.reference_name', 'Mostrador 2')
+            ->assertJsonPath('data.invoice_note', 'Revisado en la segunda caja');
+        $this->assertEquals(3, $loaded->json('data.invoice_details.0.quantity'));
+
+        $sale = [
+            'draft_id' => $draftId,
+            'draft_version' => $updated->json('data.draft_version'),
+            'offline_reference' => (string) Str::uuid(),
+            'store_id' => $this->store->id,
+            'client_name' => $this->client->name,
+            'client_id' => $this->client->id,
+            'seller_id' => $sellerC->seller_id,
+            'invoice_date' => now()->toDateString(),
+            'payment_date' => now()->toDateString(),
+            'payment_method' => 'CASH',
+            'total' => 3,
+            'discount' => 0,
+            'tax' => 0,
+            'grand_total' => 450,
+            'products' => $products,
+        ];
+        $sold = $this->postJson('/api/v1/invoices', $sale)->assertCreated();
+        $saleId = $sold->json('data.id');
+
+        Sanctum::actingAs($sellerB);
+        $this->getJson('/api/v1/invoices/drafts')->assertOk()->assertJsonCount(0, 'data');
+        $this->getJson('/api/v1/invoices?invoice_status=draft')->assertOk()->assertJsonCount(0, 'data');
+        $this->getJson($draftUrl)->assertConflict();
+        $this->postJson('/api/v1/invoices', [
+            ...$sale, 'offline_reference' => (string) Str::uuid(), 'seller_id' => $sellerB->seller_id,
+        ])->assertConflict();
+        $this->assertEquals(47, $this->inventoryDetail->fresh()->quantity);
+        $this->assertDatabaseHas('invoices', ['id' => $draftId, 'converted_invoice_id' => $saleId]);
+    }
+
+    public function test_drafts_stay_scoped_to_the_sellers_authorized_stores(): void
+    {
+        $otherStore = Store::factory()->create(['organization_id' => $this->organization->id]);
+        $seller = $this->createSellerUser($otherStore);
+        $draft = Invoice::factory()->create([
+            'organization_id' => $this->organization->id,
+            'store_id' => $this->store->id,
+            'user_id' => $this->user->id,
+            'invoice_status' => 'draft',
+        ]);
+        Sanctum::actingAs($seller);
+
+        $this->getJson('/api/v1/invoices/drafts')->assertOk()->assertJsonCount(0, 'data');
+        $this->getJson("/api/v1/invoices/drafts/{$draft->id}")->assertForbidden();
+        $this->putJson("/api/v1/invoices/drafts/{$draft->id}", ['invoice_note' => 'Fuera de tienda'])
+            ->assertForbidden();
+    }
+
+    private function createSellerUser(Store $store): User
+    {
+        $seller = Seller::factory()->create(['organization_id' => $this->organization->id]);
+        $user = User::factory()->create([
+            'organization_id' => $this->organization->id,
+            'seller_id' => $seller->id,
+        ]);
+        $user->assignRole('Seller');
+        $user->stores()->attach($store->id);
+
+        return $user;
     }
 }

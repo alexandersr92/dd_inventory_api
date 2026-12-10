@@ -5,7 +5,7 @@ namespace App\Http\Controllers\Api\V1;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\StoreDraftInvoiceRequest;
 use App\Http\Requests\UpdateDraftInvoiceRequest;
-use App\Http\Resources\InvoiceCollection;
+use App\Http\Resources\InvoiceDraftResource;
 use App\Http\Resources\InvoiceResource;
 use App\Models\Client;
 use App\Models\Credit;
@@ -17,6 +17,7 @@ use App\Models\Setting;
 use App\Services\InventoryMovementService;
 use App\Services\PlanLimits;
 use Illuminate\Foundation\Auth\Access\AuthorizesRequests;
+use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -47,6 +48,7 @@ class InvoiceDraftController extends Controller
 
         $query = Invoice::where('organization_id', $orgId)
             ->where('invoice_status', 'draft')
+            ->whereNull('converted_invoice_id')
             ->with(['client', 'seller', 'invoiceDetails.product', 'store']);
 
         // SEGURIDAD: Restringir a las tiendas asignadas al usuario
@@ -87,7 +89,7 @@ class InvoiceDraftController extends Controller
 
         $sortBy = $request->query('sort_by', 'created_at');
         $order = $request->query('order', 'desc');
-        $allowedSortFields = ['grand_total', 'created_at', 'client_name', 'invoice_number'];
+        $allowedSortFields = ['grand_total', 'created_at', 'updated_at', 'client_name', 'invoice_number'];
 
         if (in_array($sortBy, $allowedSortFields, true)) {
             $query->orderBy($sortBy, $order);
@@ -95,9 +97,7 @@ class InvoiceDraftController extends Controller
             $query->orderBy('created_at', 'desc');
         }
 
-        $drafts = $query->paginate($perPage);
-
-        return new InvoiceCollection($drafts);
+        return InvoiceDraftResource::collection($query->orderBy('id')->paginate($perPage));
     }
 
     /**
@@ -128,6 +128,13 @@ class InvoiceDraftController extends Controller
             ->where('organization_id', $orgId)
             ->firstOrFail();
 
+        if ($request->filled('draft_id')) {
+            $existing = $this->findRepeatedDraft($request->draft_id, $orgId, $store->id);
+            if ($existing !== null) {
+                return $existing;
+            }
+        }
+
         // Resolver inventario por defecto para la tienda
         $defaultInventoryId = $this->resolveDefaultInventoryId($orgId, $store->id, $request->inventory_id);
 
@@ -152,18 +159,9 @@ class InvoiceDraftController extends Controller
             }
         }
 
-        $processed = $this->processProductItems($productArray, $orgId, $defaultInventoryId);
-        $processedProducts = $processed['items'];
-        $calculatedTotalAmount = $processed['total_amount'];
-        $totalItems = $processed['total_items'];
-
         // Generar número de borrador legible y único (SIN tocar el consecutivo de la tienda)
         $prefix = 'DFT-' . ($store->invoice_prefix ? $store->invoice_prefix . '-' : '');
         $draftNumber = $this->generateUniqueDraftNumber($prefix, $store->id);
-
-        $grandTotal = $request->filled('grand_total')
-            ? (float) $request->grand_total
-            : $calculatedTotalAmount + (float) ($request->tax ?? 0) - (float) ($request->discount ?? 0);
 
         $clientName = $request->client_name;
         if (empty($clientName) && $request->filled('client_id')) {
@@ -173,6 +171,9 @@ class InvoiceDraftController extends Controller
         if (empty($clientName)) {
             $clientName = 'Consumidor Final';
         }
+
+        $paymentMetadata = $request->payment_metadata ?? [];
+        data_set($paymentMetadata, 'draft.version', (string) Str::uuid());
 
         $invoiceData = [
             'organization_id' => $orgId,
@@ -184,13 +185,11 @@ class InvoiceDraftController extends Controller
             'invoice_number' => $draftNumber,
             'invoice_date' => $request->invoice_date ?? now()->toDateString(),
             'invoice_note' => $request->invoice_note,
-            'total' => $totalItems,
             'discount' => $request->discount ?? 0,
             'tax' => $request->tax ?? 0,
-            'grand_total' => $grandTotal,
             'payment_method' => $request->payment_method ?? 'CASH',
             'payment_date' => $request->payment_date ?? now()->toDateString(),
-            'payment_metadata' => $request->payment_metadata,
+            'payment_metadata' => $paymentMetadata,
             'invoice_status' => 'draft',
             'invoice_type' => 'draft',
             'cash_session_id' => $request->cash_session_id, // Guardado como referencia, SIN transacciones en caja
@@ -199,9 +198,19 @@ class InvoiceDraftController extends Controller
 
         DB::beginTransaction();
         try {
-            $draft = Invoice::create($invoiceData);
+            $processed = $this->processProductItems($productArray, $orgId, $defaultInventoryId);
+            $invoiceData['total'] = $processed['total_items'];
+            $invoiceData['grand_total'] = $request->filled('grand_total')
+                ? (float) $request->grand_total
+                : $processed['total_amount'] + (float) ($request->tax ?? 0) - (float) ($request->discount ?? 0);
 
-            foreach ($processedProducts as $index => $item) {
+            $draft = new Invoice($invoiceData);
+            if ($request->filled('draft_id')) {
+                $draft->id = $request->draft_id;
+            }
+            $draft->save();
+
+            foreach ($processed['items'] as $index => $item) {
                 $draft->invoiceDetails()->create([
                     'item_type' => $item['item_type'] ?? 'product',
                     'description' => $item['description'] ?? null,
@@ -220,14 +229,35 @@ class InvoiceDraftController extends Controller
 
             DB::commit();
 
-            return (new InvoiceResource($draft->load(['client', 'seller', 'invoiceDetails.product', 'store'])))
+            return (new InvoiceDraftResource($draft->load(['client', 'seller', 'invoiceDetails.product', 'store'])))
                 ->response()
                 ->setStatusCode(Response::HTTP_CREATED);
         } catch (\Throwable $e) {
             DB::rollBack();
+            if ($e instanceof UniqueConstraintViolationException && $request->filled('draft_id')) {
+                $existing = $this->findRepeatedDraft($request->draft_id, $orgId, $store->id);
+                if ($existing !== null) {
+                    return $existing;
+                }
+            }
+
             report($e);
             return response()->json(['message' => 'Error al guardar el borrador.', 'error' => $e->getMessage()], 500);
         }
+    }
+
+    private function findRepeatedDraft(string $id, string $orgId, string $storeId): InvoiceDraftResource|JsonResponse|null
+    {
+        $existing = Invoice::where('organization_id', $orgId)->where('store_id', $storeId)->find($id);
+        if ($existing === null) {
+            return null;
+        }
+
+        if ($existing->invoice_status !== 'draft' || $existing->converted_invoice_id !== null) {
+            return response()->json(['message' => 'El borrador ya fue facturado.'], Response::HTTP_CONFLICT);
+        }
+
+        return new InvoiceDraftResource($existing->load(['client', 'seller', 'invoiceDetails.product', 'store']));
     }
 
     /**
@@ -257,7 +287,11 @@ class InvoiceDraftController extends Controller
             return response()->json(['message' => 'No autorizado para esta tienda.'], Response::HTTP_FORBIDDEN);
         }
 
-        return new InvoiceResource($draft->load(['client', 'seller', 'invoiceDetails.product', 'store']));
+        if ($draft->converted_invoice_id !== null) {
+            return response()->json(['message' => 'El borrador ya fue facturado.'], Response::HTTP_CONFLICT);
+        }
+
+        return new InvoiceDraftResource($draft->load(['client', 'seller', 'invoiceDetails.product', 'store']));
     }
 
     /**
@@ -275,8 +309,14 @@ class InvoiceDraftController extends Controller
             return response()->json(['message' => 'La organización no tiene habilitada la gestión de borradores.'], Response::HTTP_UNPROCESSABLE_ENTITY);
         }
 
+        return DB::transaction(fn () => $this->updateDraft($request, $id, $orgId));
+    }
+
+    private function updateDraft(UpdateDraftInvoiceRequest $request, string $id, string $orgId)
+    {
         $draft = Invoice::where('id', $id)
             ->where('organization_id', $orgId)
+            ->lockForUpdate()
             ->first();
 
         if (!$draft) {
@@ -295,119 +335,120 @@ class InvoiceDraftController extends Controller
             return response()->json(['message' => 'No autorizado para esta tienda.'], Response::HTTP_FORBIDDEN);
         }
 
+        if ($draft->converted_invoice_id !== null) {
+            return response()->json(['message' => 'El borrador ya fue facturado.'], Response::HTTP_CONFLICT);
+        }
+
+        if ($request->has('draft_version') && $request->draft_version !== data_get($draft->payment_metadata, 'draft.version')) {
+            return response()->json(['message' => 'Otro usuario actualizó el borrador. Vuelve a abrirlo para ver los cambios.'], Response::HTTP_CONFLICT);
+        }
+
         // Si se cambia de tienda, verificar la nueva tienda
         if ($request->filled('store_id') && $request->store_id !== $draft->store_id) {
             if ($allowedStoreIds !== null && !in_array($request->store_id, $allowedStoreIds, true)) {
                 return response()->json(['message' => 'No autorizado para la nueva tienda.'], Response::HTTP_FORBIDDEN);
             }
-            $draft->store_id = $request->store_id;
+            $draft->store_id = Store::where('organization_id', $orgId)->findOrFail($request->store_id)->id;
         }
 
-        DB::beginTransaction();
-        try {
-            if ($request->has('client_id')) {
-                $draft->client_id = $request->client_id;
-            }
-            if ($request->filled('client_name')) {
-                $draft->client_name = $request->client_name;
-            }
-            if ($request->filled('invoice_date')) {
-                $draft->invoice_date = $request->invoice_date;
-            }
-            if ($request->has('invoice_note')) {
-                $draft->invoice_note = $request->invoice_note;
-            }
-            if ($request->filled('discount')) {
-                $draft->discount = $request->discount;
-            }
-            if ($request->filled('tax')) {
-                $draft->tax = $request->tax;
-            }
-            if ($request->filled('grand_total')) {
-                $draft->grand_total = $request->grand_total;
-            }
-            if ($request->filled('payment_method')) {
-                $draft->payment_method = $request->payment_method;
-            }
-            if ($request->filled('payment_date')) {
-                $draft->payment_date = $request->payment_date;
-            }
-            if ($request->has('payment_metadata')) {
-                $draft->payment_metadata = $request->payment_metadata;
-            }
-            if ($request->has('cash_session_id')) {
-                $draft->cash_session_id = $request->cash_session_id;
-            }
-            if ($request->has('seller_id')) {
-                $draft->seller_id = $request->seller_id;
-            }
-
-            // Si se suministran productos, reemplazar los detalles del borrador
-            if ($request->has('products') && !empty($request->products)) {
-                $productArray = is_array($request->products)
-                    ? $request->products
-                    : json_decode($request->products, true, 512, JSON_THROW_ON_ERROR);
-
-                $hasFreeItems = false;
-                foreach ($productArray as $p) {
-                    if (($p['item_type'] ?? '') === 'free') {
-                        $hasFreeItems = true;
-                        break;
-                    }
-                }
-                if ($hasFreeItems) {
-                    $allowFree = filter_var(
-                        Setting::where('organization_id', $orgId)->where('key', 'allow_free_invoice_items')->value('value'),
-                        FILTER_VALIDATE_BOOLEAN
-                    );
-                    if (!$allowFree) {
-                        DB::rollBack();
-                        return response()->json(['message' => 'La organización no tiene habilitada la facturación de conceptos libres.'], Response::HTTP_UNPROCESSABLE_ENTITY);
-                    }
-                }
-
-                $defaultInventoryId = $this->resolveDefaultInventoryId($orgId, $draft->store_id, $request->inventory_id);
-                $processed = $this->processProductItems($productArray, $orgId, $defaultInventoryId);
-                $processedProducts = $processed['items'];
-
-                $draft->total = $processed['total_items'];
-
-                if (!$request->filled('grand_total')) {
-                    $draft->grand_total = $processed['total_amount'] + (float) $draft->tax - (float) $draft->discount;
-                }
-
-                // Eliminar detalles previos
-                $draft->invoiceDetails()->delete();
-
-                // Insertar nuevos detalles
-                foreach ($processedProducts as $index => $item) {
-                    $draft->invoiceDetails()->create([
-                        'item_type' => $item['item_type'] ?? 'product',
-                        'description' => $item['description'] ?? null,
-                        'product_id' => $item['product_id'],
-                        'inventory_id' => $item['inventory_id'],
-                        'quantity' => $item['quantity'],
-                        'price' => $item['price'],
-                        'cost' => $item['cost'],
-                        'total' => $item['total'],
-                        'discount' => $item['discount'],
-                        'tax' => $item['tax'],
-                        'grand_total' => $item['grand_total'],
-                        'sort_order' => $index,
-                    ]);
-                }
-            }
-
-            $draft->save();
-
-            DB::commit();
-
-            return new InvoiceResource($draft->fresh(['client', 'seller', 'invoiceDetails.product', 'store']));
-        } catch (\Throwable $e) {
-            DB::rollBack();
-            report($e);
-            return response()->json(['message' => 'Error al actualizar el borrador.', 'error' => $e->getMessage()], 500);
+        if ($request->has('client_id')) {
+            $draft->client_id = $request->client_id;
         }
+        if ($request->filled('client_name')) {
+            $draft->client_name = $request->client_name;
+        }
+        if ($request->filled('invoice_date')) {
+            $draft->invoice_date = $request->invoice_date;
+        }
+        if ($request->has('invoice_note')) {
+            $draft->invoice_note = $request->invoice_note;
+        }
+        if ($request->filled('discount')) {
+            $draft->discount = $request->discount;
+        }
+        if ($request->filled('tax')) {
+            $draft->tax = $request->tax;
+        }
+        if ($request->filled('grand_total')) {
+            $draft->grand_total = $request->grand_total;
+        }
+        if ($request->filled('payment_method')) {
+            $draft->payment_method = $request->payment_method;
+        }
+        if ($request->filled('payment_date')) {
+            $draft->payment_date = $request->payment_date;
+        }
+        $paymentMetadata = ($request->has('payment_metadata') ? $request->payment_metadata : $draft->payment_metadata) ?? [];
+        if (!isset($paymentMetadata['draft'])) {
+            $paymentMetadata['draft'] = data_get($draft->payment_metadata, 'draft') ?? [];
+        }
+        data_set($paymentMetadata, 'draft.version', (string) Str::uuid());
+        $draft->payment_metadata = $paymentMetadata;
+        if ($request->has('cash_session_id')) {
+            $draft->cash_session_id = $request->cash_session_id;
+        }
+        if ($request->has('seller_id')) {
+            $draft->seller_id = $request->seller_id;
+        }
+
+        // Si se suministran productos, reemplazar los detalles del borrador
+        if ($request->has('products') && !empty($request->products)) {
+            $productArray = is_array($request->products)
+                ? $request->products
+                : json_decode($request->products, true, 512, JSON_THROW_ON_ERROR);
+
+            $hasFreeItems = false;
+            foreach ($productArray as $p) {
+                if (($p['item_type'] ?? '') === 'free') {
+                    $hasFreeItems = true;
+                    break;
+                }
+            }
+            if ($hasFreeItems) {
+                $allowFree = filter_var(
+                    Setting::where('organization_id', $orgId)->where('key', 'allow_free_invoice_items')->value('value'),
+                    FILTER_VALIDATE_BOOLEAN
+                );
+                if (!$allowFree) {
+                    return response()->json(['message' => 'La organización no tiene habilitada la facturación de conceptos libres.'], Response::HTTP_UNPROCESSABLE_ENTITY);
+                }
+            }
+
+            $defaultInventoryId = $this->resolveDefaultInventoryId($orgId, $draft->store_id, $request->inventory_id);
+            $processed = $this->processProductItems($productArray, $orgId, $defaultInventoryId);
+            $processedProducts = $processed['items'];
+
+            $draft->total = $processed['total_items'];
+
+            if (!$request->filled('grand_total')) {
+                $draft->grand_total = $processed['total_amount'] + (float) $draft->tax - (float) $draft->discount;
+            }
+
+            // Eliminar detalles previos
+            $draft->invoiceDetails()->delete();
+
+            // Insertar nuevos detalles
+            foreach ($processedProducts as $index => $item) {
+                $draft->invoiceDetails()->create([
+                    'item_type' => $item['item_type'] ?? 'product',
+                    'description' => $item['description'] ?? null,
+                    'product_id' => $item['product_id'],
+                    'inventory_id' => $item['inventory_id'],
+                    'quantity' => $item['quantity'],
+                    'price' => $item['price'],
+                    'cost' => $item['cost'],
+                    'total' => $item['total'],
+                    'discount' => $item['discount'],
+                    'tax' => $item['tax'],
+                    'grand_total' => $item['grand_total'],
+                    'sort_order' => $index,
+                ]);
+            }
+        }
+
+        $draft->save();
+
+        return new InvoiceDraftResource($draft->fresh(['client', 'seller', 'invoiceDetails.product', 'store']));
     }
 
     /**
@@ -417,8 +458,14 @@ class InvoiceDraftController extends Controller
     {
         $orgId = Auth::user()->organization_id;
 
+        return DB::transaction(fn () => $this->destroyDraft($id, $orgId));
+    }
+
+    private function destroyDraft(string $id, string $orgId): JsonResponse
+    {
         $draft = Invoice::where('id', $id)
             ->where('organization_id', $orgId)
+            ->lockForUpdate()
             ->first();
 
         if (!$draft) {
@@ -437,18 +484,14 @@ class InvoiceDraftController extends Controller
             return response()->json(['message' => 'No autorizado para esta tienda.'], Response::HTTP_FORBIDDEN);
         }
 
-        DB::beginTransaction();
-        try {
-            $draft->invoiceDetails()->delete();
-            $draft->delete();
-            DB::commit();
-
-            return response()->json(['message' => 'Borrador eliminado exitosamente.']);
-        } catch (\Throwable $e) {
-            DB::rollBack();
-            report($e);
-            return response()->json(['message' => 'Error al eliminar el borrador.', 'error' => $e->getMessage()], 500);
+        if ($draft->converted_invoice_id !== null) {
+            return response()->json(['message' => 'El borrador ya fue facturado.'], Response::HTTP_CONFLICT);
         }
+
+        $draft->invoiceDetails()->delete();
+        $draft->delete();
+
+        return response()->json(['message' => 'Borrador eliminado exitosamente.']);
     }
 
     /**
@@ -478,7 +521,7 @@ class InvoiceDraftController extends Controller
             ], Response::HTTP_FORBIDDEN);
         }
 
-        $lockKey = 'convert_invoice_draft_' . $userId . '_' . $id;
+        $lockKey = 'convert_invoice_draft_' . $orgId . '_' . $id;
         $lock = Cache::lock($lockKey, 5);
 
         if (!$lock->get()) {
@@ -498,7 +541,7 @@ class InvoiceDraftController extends Controller
                 return response()->json(['message' => 'Borrador no encontrado.'], Response::HTTP_NOT_FOUND);
             }
 
-            if ($draft->invoice_status !== 'draft') {
+            if ($draft->invoice_status !== 'draft' || $draft->converted_invoice_id !== null) {
                 DB::rollBack();
                 $lock->release();
                 return response()->json(['message' => 'La factura ya ha sido convertida o no es un borrador.'], Response::HTTP_BAD_REQUEST);
@@ -525,6 +568,9 @@ class InvoiceDraftController extends Controller
             }
 
             $paymentMetadata = $request->payment_metadata ?? $draft->payment_metadata;
+            if (is_array($paymentMetadata)) {
+                unset($paymentMetadata['draft']);
+            }
             $grandTotal = (float) ($request->grand_total ?? $draft->grand_total);
 
             // Validar pagos múltiples si aplica

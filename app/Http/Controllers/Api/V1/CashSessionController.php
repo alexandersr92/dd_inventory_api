@@ -481,7 +481,7 @@ class CashSessionController extends Controller
     private function computeSessionTotals(CashSession $session)
     {
         $invoices = Invoice::where('cash_session_id', $session->id)
-            ->whereNotIn('invoice_status', ['proforma', 'canceled'])
+            ->whereNotIn('invoice_status', ['proforma', 'draft', 'canceled'])
             ->get();
         // Los abonos anulados no cuentan en el arqueo.
         $creditDetails = CreditDetail::where('cash_session_id', $session->id)
