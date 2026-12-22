@@ -31,6 +31,7 @@ class StoreInvoiceRequest extends FormRequest
             'discount' => 'required',
             'tax' => 'required',
             'grand_total' => 'required',
+            'init_payment' => 'nullable|numeric|min:0',
             'payment_method' => 'required',
             'payment_date' => 'required|date',
             'payment_metadata' => 'nullable|array',

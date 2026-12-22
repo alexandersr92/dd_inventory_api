@@ -573,6 +573,12 @@ class InvoiceDraftController extends Controller
             }
             $grandTotal = (float) ($request->grand_total ?? $draft->grand_total);
 
+            if ($isCredit && $request->filled('init_payment') && (!is_numeric($request->init_payment) || $request->init_payment < 0)) {
+                DB::rollBack();
+                $lock->release();
+                return response()->json(['message' => 'El abono inicial debe ser válido y no negativo.'], 400);
+            }
+
             // Validar pagos múltiples si aplica
             if ($paymentMethod === 'MULTIPLE') {
                 if (!is_array($paymentMetadata) || !isset($paymentMetadata['payments']) || !is_array($paymentMetadata['payments'])) {
@@ -754,7 +760,7 @@ class InvoiceDraftController extends Controller
                     'credit_status' => 'active',
                 ]);
 
-                if ($request->init_payment) {
+                if ($request->init_payment > 0) {
                     $initPayment = (float) $request->init_payment;
                     if ($initPayment > $draft->grand_total) {
                         DB::rollBack();
@@ -771,7 +777,8 @@ class InvoiceDraftController extends Controller
                         'cash_session_id' => $request->cash_session_id ?? $draft->cash_session_id,
                     ]);
 
-                    $credit->debt -= $initPayment;
+                    $credit->debt = round($credit->total - $initPayment, 2);
+                    $credit->credit_status = $credit->debt > 0 ? 'active' : 'paid';
                     $credit->save();
                 }
             }

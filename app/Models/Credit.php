@@ -4,6 +4,7 @@ namespace App\Models;
 
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Builder;
 use App\Traits\Uuids;
 use App\Traits\Multitenantable;
 
@@ -34,6 +35,27 @@ class Credit extends Model
         });
     }
 
+
+    public function scopeNotCanceled(Builder $query): Builder
+    {
+        return $query->where('credit_status', '!=', 'canceled')
+            ->whereHas('invoice', fn ($invoice) => $invoice->where('invoice_status', '!=', 'canceled'));
+    }
+
+    public function scopeOutstanding(Builder $query): Builder
+    {
+        return $query->notCanceled()->where('credit_status', 'active')->where('debt', '>', 0);
+    }
+
+    public function scopeSettled(Builder $query): Builder
+    {
+        return $query->notCanceled()->where('credit_status', 'paid')->where('debt', 0);
+    }
+
+    public function effectiveStatus(): string
+    {
+        return $this->invoice?->invoice_status === 'canceled' ? 'canceled' : $this->credit_status;
+    }
 
     public function user()
     {
