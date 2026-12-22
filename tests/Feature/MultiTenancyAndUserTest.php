@@ -175,12 +175,18 @@ class MultiTenancyAndUserTest extends TestCase
         // Forzar un valor distinto para comprobar que el switcher lo sobreescribe.
         config(['database.connections.mysql.database' => 'placeholder_db']);
 
-        // Send a request to any authenticated route
-        $response = $this->getJson('/api/v1/users');
-
-        $response->assertStatus(200);
-
-        // Assert that the connection has switched to the dedicated database name
-        $this->assertEquals($dedicatedDb, config('database.connections.mysql.database'));
+        // El middleware purga mysql al cambiar de tenant. RefreshDatabase
+        // intentará revertir la conexión nueva, mientras central conserva la
+        // transacción anterior y bloquea las migraciones de la siguiente prueba.
+        $original = DB::connection('mysql')->getPdo();
+        try {
+            $this->getJson('/api/v1/users')->assertOk();
+            $this->assertEquals($dedicatedDb, config('database.connections.mysql.database'));
+        } finally {
+            TenantManager::clear();
+            if ($original->inTransaction() && DB::connection('mysql')->getPdo() !== $original) {
+                $original->rollBack();
+            }
+        }
     }
 }
