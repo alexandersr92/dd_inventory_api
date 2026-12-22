@@ -24,7 +24,7 @@ class CreditController extends Controller
         $this->authorize('viewAny', Credit::class);
         $orgId = Auth::user()->organization_id;
         $per_page = $request->query('per_page', 20);
-        $credits = Credit::where('organization_id', $orgId)->paginate($per_page);
+        $credits = Credit::where('organization_id', $orgId)->with(['client', 'invoice'])->paginate($per_page);
         return new CreditCollection($credits);
     }
 
@@ -37,7 +37,7 @@ class CreditController extends Controller
 
         // Solo créditos activos
         $query = Credit::where('organization_id', $orgId)
-            ->where('credit_status', '!=', 'paid');
+            ->outstanding();
 
         if ($search) {
             $query->where(function ($q) use ($search) {
@@ -91,7 +91,11 @@ class CreditController extends Controller
             $query->where('client_id', $clientId);
         }
 
-        if ($creditStatus !== 'all') {
+        if ($creditStatus === 'active') {
+            $query->outstanding();
+        } elseif ($creditStatus === 'paid') {
+            $query->settled();
+        } elseif ($creditStatus !== 'all') {
             $query->where('credit_status', $creditStatus);
         }
 
@@ -102,22 +106,20 @@ class CreditController extends Controller
         }
 
         // Cargar relaciones necesarias
-        $credits = $query->with('client')->get();
-
-        if ($credits->isEmpty()) {
-            return response()->json(['message' => 'No credits found for the specified filters.'], Response::HTTP_NOT_FOUND);
-        }
+        $credits = $query->with(['client', 'invoice:id,invoice_status'])->get();
 
         // Agrupar por cliente
         $groupedCredits = $credits->groupBy('client_id')->map(function ($clientCredits) {
             $firstCredit = $clientCredits->first();
+            $pending = $clientCredits->filter(fn ($c) => $c->effectiveStatus() === 'active' && $c->debt > 0);
+            $paid = $clientCredits->filter(fn ($c) => $c->effectiveStatus() === 'paid' && $c->debt == 0);
             return (object) [
                 'client_id'     => $firstCredit->client->id,
                 'client_name'   => $firstCredit->client->name,
                 'invoices_qty'  => $clientCredits->count(),
-                'total_debt'    => $clientCredits->where('credit_status', '!=', 'paid')->sum('debt'),
-                'total_paid'    => $clientCredits->where('credit_status', 'paid')->count(),
-                'total_unpaid'  => $clientCredits->where('credit_status', '!=', 'paid')->count(),
+                'total_debt'    => $pending->sum('debt'),
+                'total_paid'    => $paid->count(),
+                'total_unpaid'  => $pending->count(),
                 'created_at'    => $firstCredit->created_at,
                 'updated_at'    => $firstCredit->updated_at,
             ];
@@ -141,21 +143,20 @@ class CreditController extends Controller
     
         $credits = Credit::where('organization_id', $orgId)
             ->where('client_id', $client_id)
+            ->when(request()->query('store_id'), fn ($q, $storeId) => $q->where('store_id', $storeId))
             ->when($show, function ($query) use ($show) {
                 if ($show === 'all') {
                     return $query;
                 } elseif ($show === 'active') {
-                    return $query->where('credit_status', '!=', 'paid');
+                    return $query->outstanding();
                 } elseif ($show === 'paid') {
-                    return $query->where('credit_status', 'paid');
+                    return $query->settled();
                 }
             })
-            ->orderBy($sort, $order) // Orden dinámico
+            ->with(['client', 'invoice'])
+            ->orderBy($sort, $order)
+            ->orderBy('id')
             ->paginate($per_page);   // Paginación
-    
-        if ($credits->isEmpty()) {
-            return response()->json(['message' => 'No credits found for the specified organization.'], Response::HTTP_NOT_FOUND);
-        }
     
         return new CreditCollection($credits);
     }
@@ -178,79 +179,67 @@ class CreditController extends Controller
         $this->authorize('payment', Credit::class);
 
         $orgID = Auth::user()->organization_id;
-        $creditsIds = is_array($request->credits_id) ? $request->credits_id : json_decode($request->credits_id);
-
-        if (!$request->amount || !$creditsIds) {
-            return response()->json(['message' => 'Amount and credits_id are required.'], 400);
+        $ids = $request->credits_id;
+        if (is_string($ids)) {
+            $ids = json_decode($ids);
+        }
+        if (!is_array($ids) || !$ids || array_filter($ids, 'is_string') !== $ids
+            || count(array_unique($ids)) !== count($ids)) {
+            return response()->json(['message' => 'Selecciona créditos válidos sin repetir.'], 400);
         }
 
-        if ($request->amount <= 0) {
-            return response()->json(['message' => 'The amount must be greater than 0.'], 400);
+        $amount = is_numeric($request->amount) ? (int) round($request->amount * 100) : 0;
+        if ($amount <= 0) {
+            return response()->json(['message' => 'El monto debe ser positivo.'], 400);
         }
 
-        if (count($creditsIds) == 0) {
-            return response()->json(['message' => 'No credits selected.'], 400);
-        }
-
-        // Validar que el monto de abono no exceda la deuda pendiente total
-        $totalDebt = Credit::whereIn('id', $creditsIds)->where('organization_id', $orgID)->sum('debt');
-        if ($request->amount > $totalDebt) {
-            return response()->json([
-                'message' => 'El monto de pago excede el saldo pendiente total de los créditos seleccionados. El saldo máximo a pagar es C$ ' . number_format($totalDebt, 2)
-            ], 400);
-        }
-
-        $remainingAmount = $request->amount; 
-        $notes = $request->notes;
-
-        foreach ($creditsIds as $creditId) {
-            if ($remainingAmount <= 0) break;
-
-            $credit = Credit::where('id', $creditId)->where('organization_id', $orgID)->first(); 
-    
-            if ($credit) {
-                $appliedToThisCredit = 0;
-
-                if ($remainingAmount >= $credit->debt) {
-                    $appliedToThisCredit = $credit->debt;
-                    $remainingAmount -= $credit->debt; 
-                    $credit->debt = 0; 
-                    $credit->credit_status = 'paid'; 
-                } else {
-                    $appliedToThisCredit = $remainingAmount;
-                    $credit->debt -= $remainingAmount; 
-                    $remainingAmount = 0; 
-                }
-    
-                $credit->save(); 
-    
-                // Solo crear el detalle si realmente se aplicó un pago
-                if ($appliedToThisCredit > 0) {
-                    $creditDetail = new CreditDetail();
-                    $creditDetail->credit_id = $credit->id;
-                    $creditDetail->amount = $appliedToThisCredit; // Monto real aplicado a ESTE crédito
-                    $creditDetail->date = date('Y-m-d');
-                    $creditDetail->note = $notes;
-                    $creditDetail->seller_id = $request->seller_id;
-                    $creditDetail->payment_method = $request->payment_method ?? 'CASH';
-                    $creditDetail->payment_metadata = $request->payment_metadata;
-                    $creditDetail->cash_session_id = $request->cash_session_id;
-                    $creditDetail->save();
-                }
-            } else {
-                return response()->json(['message' => "Credit $creditId not found or does not belong to the organization."], 404);
+        return DB::transaction(function () use ($ids, $orgID, $amount, $request) {
+            // Bloquear en orden estable y validar el lote completo antes del primer abono.
+            $credits = Credit::where('organization_id', $orgID)->whereIn('id', $ids)
+                ->orderBy('id')->lockForUpdate()->get()->keyBy('id');
+            if (count($credits) !== count($ids) || array_diff($ids, $credits->keys()->all())) {
+                return response()->json(['message' => 'Crédito no encontrado.'], 404);
             }
-        }
 
-        $updatedCredits = [];
-        foreach ($creditsIds as $creditId) {
-            $credit = Credit::where('id', $creditId)->where('organization_id', $orgID)->first();
-            if ($credit) {
-                $updatedCredits[] = new CreditResource($credit);
+            $credits->load('invoice');
+            $balances = [];
+            foreach ($credits as $credit) {
+                $balances[$credit->id] = (int) round($credit->debt * 100);
+                if (!$credit->invoice || $credit->effectiveStatus() !== 'active' || $balances[$credit->id] <= 0) {
+                    return response()->json(['message' => 'Solo se puede abonar a créditos activos con saldo pendiente.'], 409);
+                }
             }
-        }
-     
-        return response()->json($updatedCredits, 200);
+
+            if ($amount > array_sum($balances)) {
+                return response()->json(['message' => 'El monto de pago excede el saldo pendiente total de los créditos seleccionados.'], 400);
+            }
+
+            // Distribuir en el orden indicado por el usuario, en centavos.
+            foreach ($ids as $id) {
+                if ($amount === 0) {
+                    break;
+                }
+                $credit = $credits[$id];
+                $applied = min($amount, $balances[$id]);
+                $amount -= $applied;
+                $credit->debt = ($balances[$id] - $applied) / 100;
+                if ($applied === $balances[$id]) {
+                    $credit->credit_status = 'paid';
+                }
+                $credit->save();
+                $credit->creditDetails()->create([
+                    'amount' => $applied / 100,
+                    'date' => now()->toDateString(),
+                    'note' => $request->notes ?? $request->note,
+                    'seller_id' => $request->seller_id,
+                    'payment_method' => $request->payment_method ?? 'CASH',
+                    'payment_metadata' => $request->payment_metadata,
+                    'cash_session_id' => $request->cash_session_id,
+                ]);
+            }
+
+            return response()->json(array_map(fn ($id) => new CreditResource($credits[$id]), $ids));
+        });
     }
 
     /**
@@ -287,15 +276,17 @@ class CreditController extends Controller
                 ->lockForUpdate()
                 ->first();
 
-            if ($credit) {
-                // Restaurar la deuda sin exceder el total del crédito. Si estaba
-                // saldado, vuelve a estar activo porque ahora debe de nuevo.
-                $credit->debt = min((float) $credit->total, (float) $credit->debt + (float) $detail->amount);
-                if ($credit->credit_status === 'paid' && $credit->debt > 0) {
-                    $credit->credit_status = 'active';
-                }
-                $credit->save();
+            if (!$credit || $credit->effectiveStatus() === 'canceled') {
+                return ['status' => Response::HTTP_CONFLICT, 'message' => 'No se puede restaurar deuda de una factura anulada.', 'credit_id' => $detail->credit_id];
             }
+
+            // Restaurar la deuda sin exceder el total del crédito. Si estaba
+            // saldado, vuelve a estar activo porque ahora debe de nuevo.
+            $credit->debt = min((float) $credit->total, (float) $credit->debt + (float) $detail->amount);
+            if ($credit->credit_status === 'paid' && $credit->debt > 0) {
+                $credit->credit_status = 'active';
+            }
+            $credit->save();
 
             $detail->voided_at = now();
             $detail->voided_by = Auth::id();

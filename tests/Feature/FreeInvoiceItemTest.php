@@ -604,4 +604,27 @@ class FreeInvoiceItemTest extends TestCase
         $this->assertEquals('free', $getRes->json('data.invoice_details.0.item_type'));
         $this->assertEquals('Histórico Servicio', $getRes->json('data.invoice_details.0.description'));
     }
+
+    public function test_credit_deducts_the_initial_payment_once_and_closes_only_when_fully_paid(): void
+    {
+        $this->enableFreeInvoiceItems();
+        foreach ([0, 50, 100] as $initial) {
+            $response = $this->postJson('/api/v1/invoices', [
+                'store_id' => $this->store->id, 'client_id' => $this->client->id,
+                'client_name' => $this->client->name, 'invoice_date' => now()->toDateString(),
+                'total' => 100, 'discount' => 0, 'tax' => 0, 'grand_total' => 100,
+                'payment_method' => 'CREDIT', 'payment_date' => now()->toDateString(),
+                'init_payment' => $initial,
+                'products' => [[
+                    'item_type' => 'free', 'description' => 'Servicio', 'quantity' => 1,
+                    'price' => 100, 'cost' => 25, 'total' => 100, 'grand_total' => 100,
+                ]],
+            ])->assertCreated();
+            $credit = Invoice::findOrFail($response->json('data.id'))->credit;
+            $this->assertEquals(100, $credit->total);
+            $this->assertEquals(100 - $initial, $credit->debt);
+            $this->assertEquals($initial, $credit->creditDetails()->sum('amount'));
+            $this->assertSame($initial === 100 ? 'paid' : 'active', $credit->credit_status);
+        }
+    }
 }

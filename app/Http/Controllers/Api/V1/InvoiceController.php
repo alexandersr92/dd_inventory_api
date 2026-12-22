@@ -731,7 +731,7 @@ class InvoiceController extends Controller
                 'credit_status' => 'active'
             ]);
 
-            if ($request->init_payment) {
+            if ($request->init_payment > 0) {
                 if ($request->init_payment > $request->grand_total) {
                     return response()->json(['message' => 'El abono inicial no puede ser mayor al total.'], 400);
                 }
@@ -745,7 +745,8 @@ class InvoiceController extends Controller
                     'cash_session_id' => $request->cash_session_id
                 ]);
 
-                $credit->debt -= $request->init_payment;
+                $credit->debt = round($credit->total - $request->init_payment, 2);
+                $credit->credit_status = $credit->debt > 0 ? 'active' : 'paid';
                 $credit->save();
             }
         }

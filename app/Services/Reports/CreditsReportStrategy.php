@@ -24,7 +24,7 @@ class CreditsReportStrategy extends BaseReportStrategy
 
     protected function fetchData(string $organizationId, array $filters): array
     {
-        $query = Credit::where('organization_id', $organizationId)->with('client');
+        $query = Credit::notCanceled()->where('organization_id', $organizationId)->with('client');
 
         if (!empty($filters['date_from'])) {
             $query->where('created_at', '>=', $filters['date_from'] . ' 00:00:00');

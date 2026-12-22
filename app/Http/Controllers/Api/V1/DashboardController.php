@@ -85,7 +85,7 @@ class DashboardController extends Controller
             $clientsYesterday = Client::where('organization_id', $orgId)->whereBetween(DB::raw('DATE(created_at)'), [$prevStart, $prevEnd])->count();
             
             // --- 4. KPI Créditos Pendientes ---
-            $creditsQuery = Credit::where('organization_id', $orgId);
+            $creditsQuery = Credit::notCanceled()->where('organization_id', $orgId);
             if ($storeId) {
                 $creditsQuery->where('store_id', $storeId);
             }
@@ -209,7 +209,7 @@ class DashboardController extends Controller
                 ->get()->keyBy('date');
 
             // Créditos últimos 12 meses
-            $creditsHistoryQuery = Credit::where('organization_id', $orgId)
+            $creditsHistoryQuery = Credit::notCanceled()->where('organization_id', $orgId)
                 ->where('created_at', '>=', Carbon::now()->subMonths(12));
             if ($storeId) {
                 $creditsHistoryQuery->where('store_id', $storeId);
@@ -335,7 +335,7 @@ class DashboardController extends Controller
                 $dateCol = 'created_at';
                 break;
             case 'credits':
-                $query = Credit::where('organization_id', $orgId);
+                $query = Credit::notCanceled()->where('organization_id', $orgId);
                 $selectVal = 'SUM(total)';
                 $dateCol = 'created_at';
                 break;
