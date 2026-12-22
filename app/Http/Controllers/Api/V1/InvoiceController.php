@@ -34,8 +34,6 @@ class InvoiceController extends Controller
         $this->authorize('viewAny', Invoice::class);
         $orgId = Auth::user()->organization_id;
         $per_page = $request->query('per_page', 20);
-        $order = $request->query('order', 'asc');
-        $Invoice = Invoice::where('organization_id', $orgId)->orderBy('created_at', $order)->paginate($per_page);
         $store_id = $request->query('store_id');
         $date_from = $request->query('date_from') ? $request->query('date_from') . ' 00:00:00' : null;
         $date_to = $request->query('date_to') ? $request->query('date_to') . ' 23:59:59' : null;
@@ -67,7 +65,9 @@ class InvoiceController extends Controller
         }
         
         // Agregar filtro por método de pago
-        if ($method) {
+        if ($method === 'TRANSFER') {
+            $query->whereIn('payment_method', ['TRANSFER', 'BACS']);
+        } elseif ($method) {
             $query->where('payment_method', $method);
         }
         
@@ -81,7 +81,8 @@ class InvoiceController extends Controller
         }
         
         // Agregar filtro por búsqueda
-        if ($search) {
+        if (is_string($search) && trim($search) !== '') {
+            $search = trim($search);
             $query->where(function ($q) use ($search) {
                 $q->where('invoice_number', 'like', '%' . $search . '%')
                   ->orWhere('client_name', 'like', '%' . $search . '%');
@@ -136,19 +137,37 @@ class InvoiceController extends Controller
     
         // Agregar opción de ordenamiento
         $sort_by = $request->query('sort_by', 'created_at'); // Valor por defecto: created_at
-        $order = $request->query('order', 'asc'); // Valor por defecto: asc
+        // Mantener compatibilidad: antes de aceptar `order`, el listado efectivo era ascendente.
+        // Los clientes que necesiten recientes primero deben enviar explícitamente `order=desc`.
+        $order = $request->query('order', 'asc');
         $allowed_sort_fields = ['grand_total', 'created_at', 'client_name', 'invoice_number'];
 
-        if (in_array($sort_by, $allowed_sort_fields)) {
-            $query->orderBy($sort_by, $order);
-        } else {
-            return response()->json(['message' => 'Invalid sort_by field.'], 400);
+        if (!in_array($sort_by, $allowed_sort_fields, true) || !in_array($order, ['asc', 'desc'], true)) {
+            return response()->json(['message' => 'Invalid sort field or direction.'], 400);
         }
 
-        // Ordenar y paginar los resultados
-        $Invoice = $query->paginate($per_page);
+        $summary = null;
+        if ($request->boolean('include_summary') && !in_array($invoice_status, ['proforma', 'draft'], true)) {
+            // Compute once over the authorized set, before loading page relationships.
+            $totals = (clone $query)->toBase()->selectRaw("
+                COUNT(CASE WHEN invoice_status IN ('completed', 'credit') THEN 1 END) AS valid_count,
+                COALESCE(SUM(CASE WHEN invoice_status IN ('completed', 'credit') THEN grand_total END), 0) AS valid_amount,
+                COUNT(CASE WHEN invoice_status = 'canceled' THEN 1 END) AS canceled_count,
+                COALESCE(SUM(CASE WHEN invoice_status = 'canceled' THEN grand_total END), 0) AS canceled_amount
+            ")->first();
+            $summary = [
+                'valid_count' => (int) $totals->valid_count,
+                'valid_amount' => $totals->valid_amount,
+                'canceled_count' => (int) $totals->canceled_count,
+                'canceled_amount' => $totals->canceled_amount,
+                'currency' => 'C$',
+            ];
+        }
 
-        return new InvoiceCollection($Invoice);
+        $Invoice = $query->with(['client', 'seller', 'invoiceDetails'])
+            ->orderBy($sort_by, $order)->orderBy('id', $order)->paginate($per_page);
+        $response = new InvoiceCollection($Invoice);
+        return $summary === null ? $response : $response->additional(['summary' => $summary]);
     }
 
     /**

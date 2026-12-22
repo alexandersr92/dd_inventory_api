@@ -186,6 +186,52 @@ class InvoiceDraftTest extends TestCase
         $this->assertNotContains($draft->id, $invoiceIds);
     }
 
+    public function test_invoice_summary_follows_filters_across_pages_and_excludes_drafts(): void
+    {
+        $otherStore = Store::factory()->create(['organization_id' => $this->organization->id]);
+        $fixtures = [
+            ['completed', 'CASH', 100], ['completed', 'CARD', 200],
+            ['credit', 'CREDIT', 300], ['canceled', 'CASH', 90],
+            ['proforma', 'PROFORMA', 800], ['draft', 'DRAFT', 900],
+            ['completed', 'CASH', 5000],
+        ];
+        foreach ($fixtures as $i => [$status, $method, $amount]) {
+            Invoice::factory()->create([
+                'organization_id' => $this->organization->id,
+                'store_id' => $i === 6 ? $otherStore->id : $this->store->id,
+                'user_id' => $this->user->id, 'client_id' => $this->client->id,
+                'invoice_status' => $status, 'payment_method' => $method,
+                'invoice_number' => 'CHECK-'.$i, 'grand_total' => $amount,
+            ]);
+        }
+
+        $url = '/api/v1/invoices?store_id='.$this->store->id.'&per_page=2';
+        $this->getJson($url)->assertOk()->assertJsonMissingPath('summary');
+        $url .= '&include_summary=1';
+        foreach ([
+            ['', 3, 600, 1, 90], ['&page=2&order=desc', 3, 600, 1, 90],
+            ['&method=CARD', 1, 200, 0, 0], ['&invoice_status=credit', 1, 300, 0, 0],
+            ['&invoice_status=canceled', 0, 0, 1, 90], ['&search=CHECK-9', 0, 0, 0, 0],
+        ] as [$filter, $valid, $amount, $canceled, $voidAmount]) {
+            $result = $this->getJson($url.$filter)->assertOk()
+                ->assertJsonPath('meta.total', $valid + $canceled)
+                ->assertJsonPath('summary.valid_count', $valid)
+                ->assertJsonPath('summary.canceled_count', $canceled);
+            $this->assertEquals($amount, $result->json('summary.valid_amount'));
+            $this->assertEquals($voidAmount, $result->json('summary.canceled_amount'));
+        }
+        $this->getJson($url.'&invoice_status=proforma')->assertOk()->assertJsonMissingPath('summary');
+        foreach (['BACS' => 40, 'TRANSFER' => 60] as $method => $amount) {
+            Invoice::factory()->create([
+                'organization_id' => $this->organization->id, 'store_id' => $this->store->id,
+                'user_id' => $this->user->id, 'client_id' => $this->client->id,
+                'invoice_status' => 'completed', 'payment_method' => $method, 'grand_total' => $amount,
+            ]);
+        }
+        $result = $this->getJson($url.'&method=TRANSFER')->assertOk()->assertJsonPath('meta.total', 2);
+        $this->assertEquals(100, $result->json('summary.valid_amount'));
+    }
+
     public function test_can_show_and_update_invoice_draft(): void
     {
         $draft = Invoice::factory()->create([
