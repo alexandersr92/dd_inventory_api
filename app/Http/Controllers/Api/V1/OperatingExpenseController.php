@@ -9,6 +9,7 @@ use App\Models\ExpenseCategory;
 use App\Models\Invoice;
 use App\Models\OperatingExpense;
 use App\Models\OperatingExpensePayment;
+use App\Models\OperatingExpenseAudit;
 use App\Models\Store;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -37,6 +38,7 @@ class OperatingExpenseController extends Controller
         $subtotal=round((float)$data['subtotal'],2); $tax=round((float)($data['tax']??0),2); $total=round((float)$data['total'],2);
         if (abs(($subtotal+$tax)-$total)>0.01) throw ValidationException::withMessages(['total'=>'El total debe coincidir con subtotal más impuestos.']);
         $expense=OperatingExpense::create($data+['organization_id'=>$this->orgId(),'user_id'=>Auth::id(),'currency'=>$data['currency']??'NIO','tax'=>$tax,'paid_amount'=>0,'status'=>'pending']);
+        $this->audit($expense,'created',null,$expense->toArray());
         return response()->json($expense->load(['category','payments']),201);
     }
 
@@ -47,9 +49,10 @@ class OperatingExpenseController extends Controller
     {
         $expense=$this->find($id); if($expense->status==='cancelled') return response()->json(['message'=>'No se puede editar un gasto anulado.'],422);
         if((float)$expense->paid_amount>0) return response()->json(['message'=>'No se puede modificar el documento después de registrar pagos.'],409);
+        $before=$expense->toArray();
         $data=$request->validate(['category_id'=>'sometimes|nullable|uuid','store_id'=>'sometimes|nullable|uuid','inventory_id'=>'sometimes|nullable|uuid','supplier'=>'sometimes|nullable|string|max:255','beneficiary'=>'sometimes|nullable|string|max:255','description'=>'sometimes|required|string|max:500','reference'=>'sometimes|nullable|string|max:120','currency'=>'sometimes|in:NIO,USD','document_date'=>'sometimes|required|date','due_date'=>'sometimes|nullable|date','subtotal'=>'sometimes|required|numeric|min:0','tax'=>'sometimes|numeric|min:0','total'=>'sometimes|required|numeric|min:0','notes'=>'sometimes|nullable|string|max:5000']);
         $this->validateScope($data); $merged=array_merge($expense->only(['subtotal','tax','total']),$data); if(isset($data['subtotal'])||isset($data['tax'])||isset($data['total'])) if(abs(round((float)$merged['subtotal'],2)+round((float)$merged['tax'],2)-round((float)$merged['total'],2))>0.01) throw ValidationException::withMessages(['total'=>'El total debe coincidir con subtotal más impuestos.']);
-        $expense->update($data); return response()->json($expense->fresh(['category','payments']));
+        $expense->update($data); $this->audit($expense,'updated',$before,$expense->fresh()->toArray()); return response()->json($expense->fresh(['category','payments']));
     }
 
     public function destroy(string $id){return $this->cancel($id);}
@@ -57,7 +60,7 @@ class OperatingExpenseController extends Controller
     public function cancel(string $id)
     {
         $expense=$this->find($id); if((float)$expense->paid_amount>0) return response()->json(['message'=>'Un gasto con pagos no se puede anular sin conciliar primero esos pagos.'],409);
-        $expense->status='cancelled'; $expense->cancelled_at=now(); $expense->save(); return response()->json($expense);
+        $before=$expense->toArray(); $expense->status='cancelled'; $expense->cancelled_at=now(); $expense->save(); $this->audit($expense,'cancelled',$before,$expense->toArray()); return response()->json($expense);
     }
 
     public function payment(Request $request,string $id)
@@ -77,7 +80,8 @@ class OperatingExpenseController extends Controller
                 $session->expected_balance=round((float)$session->opening_balance+(float)$txTotals->cash_in-(float)$txTotals->cash_out,2); $session->save();
             }
             $payment=OperatingExpensePayment::create(['organization_id'=>$this->orgId(),'expense_id'=>$expense->id,'amount'=>$data['amount'],'payment_date'=>$data['payment_date'],'method'=>$data['method'],'reference'=>$data['reference']??null,'user_id'=>Auth::id(),'cash_transaction_id'=>$cashTx?->id]);
-            $expense->paid_amount=round((float)$expense->paid_amount+(float)$data['amount'],2); $expense->status=((float)$expense->paid_amount+0.001 >= (float)$expense->total)?'paid':'partial'; $expense->save();
+            $before=$expense->toArray(); $expense->paid_amount=round((float)$expense->paid_amount+(float)$data['amount'],2); $expense->status=((float)$expense->paid_amount+0.001 >= (float)$expense->total)?'paid':'partial'; $expense->save();
+            $this->audit($expense,'payment_recorded',$before,$expense->fresh()->toArray());
             return response()->json(['expense'=>$expense->fresh(['category','payments']),'payment'=>$payment],201);
         });
     }
@@ -96,6 +100,9 @@ class OperatingExpenseController extends Controller
         $cashCollected=0.0; foreach($rows as $invoice){$cashCollected+=(float)$invoice->paid_in_nio+(float)$invoice->paid_in_usd*(float)($invoice->exchange_rate?:1); if(!$invoice->paid_in_nio && !$invoice->paid_in_usd && $invoice->invoice_status==='completed') $cashCollected+=(float)$invoice->grand_total;}
         return response()->json(['date_from'=>$data['date_from'],'date_to'=>$data['date_to'],'store_id'=>$data['store_id']??null,'sales_gross'=>round($gross,2),'discounts'=>round($discounts,2),'net_sales'=>round($net,2),'cogs'=>round($cogs,2),'gross_profit'=>round($net-$cogs,2),'expenses'=>round($expenseTotal,2),'operating_result'=>round($net-$cogs-$expenseTotal,2),'cash_collected'=>round($cashCollected,2),'cash_expenses'=>round($cashExpenses,2),'net_cash'=>round($cashCollected-$cashExpenses,2),'credit_outstanding'=>round(max(0,$net-$cashCollected),2),'cost_basis'=>'invoice_line_cost_snapshot']);
     }
+
+    private function audit(OperatingExpense $expense,string $action,?array $before,?array $after): void
+    { OperatingExpenseAudit::create(['organization_id'=>$this->orgId(),'expense_id'=>$expense->id,'user_id'=>Auth::id(),'action'=>$action,'before'=>$before,'after'=>$after]); }
 
     private function find(string $id): OperatingExpense {return OperatingExpense::where('organization_id',$this->orgId())->findOrFail($id);}
     private function validateScope(array $data): void

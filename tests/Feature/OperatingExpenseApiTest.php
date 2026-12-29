@@ -1,0 +1,77 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Models\ExpenseCategory;
+use App\Models\Invoice;
+use App\Models\InvoiceDetail;
+use App\Models\Inventory;
+use App\Models\OperatingExpense;
+use App\Models\Organization;
+use App\Models\Product;
+use App\Models\Store;
+use App\Models\User;
+use App\Services\TenantManager;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Str;
+use Tests\TestCase;
+
+class OperatingExpenseApiTest extends TestCase
+{
+    use RefreshDatabase;
+
+    private User $owner;
+    private Organization $org;
+    private Store $store;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        $this->owner=User::factory()->create();
+        $this->org=Organization::factory()->create(['owner_id'=>$this->owner->id,'tenancy_type'=>'shared']);
+        $this->owner->update(['organization_id'=>$this->org->id]);
+        TenantManager::setTenant($this->org);
+        $this->store=Store::factory()->create(['organization_id'=>$this->org->id]);
+        $this->actingAs($this->owner);
+    }
+
+    private function payload(array $overrides=[]): array
+    {
+        return array_merge(['description'=>'Renta oficina','document_date'=>'2026-12-10','subtotal'=>300,'tax'=>0,'total'=>300,'currency'=>'NIO'],$overrides);
+    }
+
+    public function test_expense_partial_payment_final_payment_and_category_history(): void
+    {
+        $category=ExpenseCategory::create(['organization_id'=>$this->org->id,'name'=>'Renta','is_active'=>true]);
+        $created=$this->postJson('/api/v1/expenses',$this->payload(['category_id'=>$category->id,'store_id'=>$this->store->id]))->assertCreated()->assertJsonPath('status','pending')->json();
+        $this->postJson('/api/v1/expenses/'.$created['id'].'/payments',['amount'=>100,'payment_date'=>'2026-12-11','method'=>'transfer'])->assertCreated()->assertJsonPath('expense.status','partial')->assertJsonPath('expense.paid_amount','100.00');
+        $this->postJson('/api/v1/expenses/'.$created['id'].'/payments',['amount'=>200,'payment_date'=>'2026-12-12','method'=>'cash'])->assertCreated()->assertJsonPath('expense.status','paid');
+        $this->postJson('/api/v1/expenses/'.$created['id'].'/payments',['amount'=>1,'payment_date'=>'2026-12-13','method'=>'cash'])->assertUnprocessable();
+        $this->deleteJson('/api/v1/expense-categories/'.$category->id)->assertOk();
+        $this->assertDatabaseHas('expense_categories',['id'=>$category->id,'is_active'=>0]);
+        $this->assertDatabaseHas('operating_expenses',['id'=>$created['id'],'category_id'=>$category->id,'status'=>'paid']);
+        $this->assertDatabaseCount('operating_expense_audits',3);
+    }
+
+    public function test_cancel_is_reversible_and_store_scope_is_tenant_checked(): void
+    {
+        TenantManager::clear();
+        $otherOrg=Organization::factory()->create(); $otherStore=Store::factory()->create(['organization_id'=>$otherOrg->id]);
+        TenantManager::setTenant($this->org);
+        $this->postJson('/api/v1/expenses',$this->payload(['store_id'=>$otherStore->id]))->assertUnprocessable();
+        $expense=$this->postJson('/api/v1/expenses',$this->payload(['store_id'=>$this->store->id]))->assertCreated()->json();
+        $this->postJson('/api/v1/expenses/'.$expense['id'].'/cancel')->assertOk()->assertJsonPath('status','cancelled');
+        $this->postJson('/api/v1/expenses/'.$expense['id'].'/payments',['amount'=>10,'payment_date'=>'2026-12-11','method'=>'cash'])->assertUnprocessable();
+    }
+
+    public function test_financial_report_separates_profit_and_cash_flow(): void
+    {
+        $inventory=Inventory::factory()->create(['organization_id'=>$this->org->id,'store_id'=>$this->store->id]);
+        $product=Product::factory()->create(['organization_id'=>$this->org->id,'price'=>1000,'cost'=>600]);
+        $invoice=Invoice::create(['id'=>(string)Str::uuid(),'user_id'=>$this->owner->id,'organization_id'=>$this->org->id,'store_id'=>$this->store->id,'invoice_number'=>'EXP-RPT-1','invoice_date'=>'2026-12-10','client_name'=>'Walk-in','total'=>2000,'discount'=>0,'tax'=>0,'grand_total'=>2000,'paid_in_nio'=>1500,'paid_in_usd'=>0,'exchange_rate'=>36.5,'invoice_status'=>'credit','invoice_type'=>'credit']);
+        InvoiceDetail::create(['invoice_id'=>$invoice->id,'product_id'=>$product->id,'inventory_id'=>$inventory->id,'quantity'=>2,'price'=>1000,'cost'=>600,'total'=>2000,'discount'=>0,'tax'=>0,'grand_total'=>2000]);
+        OperatingExpense::create(['organization_id'=>$this->org->id,'store_id'=>$this->store->id,'user_id'=>$this->owner->id,'description'=>'Delivery','document_date'=>'2026-12-10','subtotal'=>300,'tax'=>0,'total'=>300,'paid_amount'=>200,'status'=>'partial','currency'=>'NIO']);
+        $this->getJson('/api/v1/financial-reports?date_from=2026-12-01&date_to=2026-12-31&store_id='.$this->store->id)
+            ->assertOk()->assertJsonPath('sales_gross',2000)->assertJsonPath('net_sales',2000)->assertJsonPath('cogs',1200)->assertJsonPath('gross_profit',800)->assertJsonPath('expenses',300)->assertJsonPath('operating_result',500)->assertJsonPath('cash_collected',1500)->assertJsonPath('cash_expenses',200)->assertJsonPath('net_cash',1300)->assertJsonPath('credit_outstanding',500);
+    }
+}
