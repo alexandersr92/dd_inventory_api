@@ -81,7 +81,7 @@ class OperatingExpenseController extends Controller
         $this->authorizePermission('expense.payment');
         $data=$request->validate(['amount'=>'required|numeric|min:0.01','payment_date'=>'required|date','method'=>'required|string|in:cash,transfer,card,other','reference'=>'nullable|string|max:120','cash_session_id'=>'nullable|uuid']);
         return DB::transaction(function() use($data,$id){
-            $expense=OperatingExpense::where('organization_id',$this->orgId())->lockForUpdate()->findOrFail($id);
+            $expense=$this->expenseQuery()->lockForUpdate()->findOrFail($id);
             if($expense->status==='cancelled') throw ValidationException::withMessages(['expense'=>'El gasto está anulado.']);
             if(!empty($data['cash_session_id']) && $data['method']!=='cash') throw ValidationException::withMessages(['method'=>'Solo los pagos en efectivo se vinculan a una sesión de caja.']);
             if($expense->currency!=='NIO' && !empty($data['cash_session_id'])) throw ValidationException::withMessages(['cash_session_id'=>'No se puede registrar en caja NIO un gasto en otra moneda.']);
@@ -93,8 +93,8 @@ class OperatingExpenseController extends Controller
                 if($expense->store_id && $expense->store_id!==$session->store_id) throw ValidationException::withMessages(['cash_session_id'=>'La caja debe pertenecer a la misma tienda del gasto.']);
 
                 $cashTx=CashTransaction::create(['organization_id'=>$this->orgId(),'cash_session_id'=>$session->id,'type'=>'out','amount'=>$data['amount'],'currency'=>$expense->currency,'expense_category_id'=>$expense->category_id,'reference_id'=>$expense->id,'user_id'=>Auth::id(),'description'=>'Pago de gasto: '.$expense->description]);
-                $txTotals=CashTransaction::where('cash_session_id',$session->id)->selectRaw("COALESCE(SUM(CASE WHEN type = 'in' THEN amount ELSE 0 END),0) as cash_in, COALESCE(SUM(CASE WHEN type = 'out' THEN amount ELSE 0 END),0) as cash_out")->first();
-                $session->expected_balance=round((float)$session->opening_balance+(float)$txTotals->cash_in-(float)$txTotals->cash_out,2); $session->save();
+                $totals=app(CashSessionController::class)->computeSessionTotals($session);
+                $session->expected_balance=$totals['expected_cash']; $session->save();
             }
             $payment=OperatingExpensePayment::create(['organization_id'=>$this->orgId(),'expense_id'=>$expense->id,'amount'=>$data['amount'],'payment_date'=>$data['payment_date'],'method'=>$data['method'],'reference'=>$data['reference']??null,'user_id'=>Auth::id(),'cash_transaction_id'=>$cashTx?->id]);
             $before=$expense->toArray(); $expense->paid_amount=round((float)$expense->paid_amount+(float)$data['amount'],2); $expense->status=((float)$expense->paid_amount+0.001 >= (float)$expense->total)?'paid':'partial'; $expense->save();
@@ -141,7 +141,14 @@ class OperatingExpenseController extends Controller
     private function audit(OperatingExpense $expense,string $action,?array $before,?array $after): void
     { OperatingExpenseAudit::create(['organization_id'=>$this->orgId(),'expense_id'=>$expense->id,'user_id'=>Auth::id(),'action'=>$action,'before'=>$before,'after'=>$after]); }
 
-    private function find(string $id): OperatingExpense {return OperatingExpense::where('organization_id',$this->orgId())->findOrFail($id);}
+    private function expenseQuery()
+    {
+        $query=OperatingExpense::where('organization_id',$this->orgId());
+        $allowed=Auth::user()->allowedStoreIds();
+        if($allowed!==null) $query->whereIn('store_id',$allowed);
+        return $query;
+    }
+    private function find(string $id): OperatingExpense {return $this->expenseQuery()->findOrFail($id);}
     private function validateScope(array $data): void
     {
         if(!empty($data['category_id']) && !ExpenseCategory::where('organization_id',$this->orgId())->whereKey($data['category_id'])->exists()) throw ValidationException::withMessages(['category_id'=>'Categoría no válida para esta organización.']);

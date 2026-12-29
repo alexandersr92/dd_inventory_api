@@ -102,4 +102,33 @@ class OperatingExpenseApiTest extends TestCase
         $user=User::factory()->create(['organization_id'=>$this->org->id]);
         $this->actingAs($user)->getJson('/api/v1/financial-reports?date_from=2026-12-01&date_to=2026-12-31')->assertForbidden();
     }
+
+    public function test_restricted_staff_cannot_read_update_pay_or_cancel_other_store_expenses(): void
+    {
+        $other=Store::factory()->create(['organization_id'=>$this->org->id]);
+        $expense=$this->postJson('/api/v1/expenses',$this->payload(['store_id'=>$other->id]))->assertCreated()->json();
+        $staff=User::factory()->create(['organization_id'=>$this->org->id]);
+        $staff->stores()->attach($this->store->id);
+        \App\Models\Permission::firstOrCreate(['name'=>'store.index','guard_name'=>'web'],['display_name'=>'Ver tiendas']);
+        foreach(['expense.index','expense.update','expense.payment','expense.cancel'] as $name) {
+            $permission=\App\Models\Permission::firstOrCreate(['name'=>$name,'guard_name'=>'web'],['uuid'=>(string)Str::uuid(),'display_name'=>$name]);
+            $staff->givePermissionTo($permission);
+        }
+        $this->actingAs($staff);
+        $path='/api/v1/expenses/'.$expense['id'];
+        $this->getJson($path)->assertNotFound();
+        $this->putJson($path,['description'=>'Unauthorized'])->assertNotFound();
+        $this->postJson($path.'/payments',['amount'=>10,'payment_date'=>'2026-12-11','method'=>'cash'])->assertNotFound();
+        $this->postJson($path.'/cancel')->assertNotFound();
+        $this->assertDatabaseHas('operating_expenses',['id'=>$expense['id'],'status'=>'pending','paid_amount'=>0,'description'=>'Renta oficina']);
+    }
+
+    public function test_cash_expense_preserves_sales_in_expected_cash(): void
+    {
+        $session=\App\Models\CashSession::create(['organization_id'=>$this->org->id,'store_id'=>$this->store->id,'user_id'=>$this->owner->id,'opening_balance'=>100,'status'=>'open','opened_at'=>now()]);
+        Invoice::create(['id'=>(string)Str::uuid(),'organization_id'=>$this->org->id,'store_id'=>$this->store->id,'user_id'=>$this->owner->id,'cash_session_id'=>$session->id,'invoice_number'=>'EXP-CASH-1','invoice_date'=>'2026-12-10','client_name'=>'Cliente','total'=>120,'discount'=>0,'tax'=>0,'grand_total'=>120,'paid_in_nio'=>150,'paid_in_usd'=>0,'exchange_rate'=>36.5,'payment_metadata'=>['change_nio'=>30],'invoice_status'=>'completed','invoice_type'=>'cash','payment_method'=>'CASH']);
+        $expense=$this->postJson('/api/v1/expenses',$this->payload(['store_id'=>$this->store->id]))->assertCreated()->json();
+        $this->postJson('/api/v1/expenses/'.$expense['id'].'/payments',['amount'=>50,'payment_date'=>'2026-12-11','method'=>'cash','cash_session_id'=>$session->id])->assertCreated();
+        $this->assertEquals(170.0,(float)$session->fresh()->expected_balance);
+    }
 }
