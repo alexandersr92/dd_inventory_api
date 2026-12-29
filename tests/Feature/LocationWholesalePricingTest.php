@@ -53,4 +53,20 @@ class LocationWholesalePricingTest extends TestCase
         $this->assertSame(180.0,$wholesale['price']);
         $this->assertSame($tier->id,$wholesale['wholesale_tier_id']);
     }
+
+    public function test_legacy_wholesale_price_is_visible_and_editable_in_price_grid(): void
+    {
+        $org=Organization::factory()->create(['status'=>'active','is_lifetime'=>true]);
+        $owner=\App\Models\User::factory()->create(['organization_id'=>$org->id]);
+        $org->update(['owner_id'=>$owner->id]);
+        $this->setupTenantUser($owner,$org);
+        TenantManager::setTenant($org);
+        $this->actingAs($owner,'sanctum');
+        $product=Product::factory()->create(['organization_id'=>$org->id,'price'=>100,'wholesale_price'=>80]);
+        $this->getJson('/api/v1/prices?search='.$product->sku)->assertOk()->assertJsonPath('data.0.wholesale_price','80.00');
+        $this->putJson('/api/v1/prices/'.$product->id.'/location',['scope'=>'global','wholesale_price'=>75])->assertOk();
+        $this->assertEquals(75,(float)$product->fresh()->wholesale_price);
+        $this->putJson('/api/v1/prices/'.$product->id.'/location',['scope'=>'global','wholesale_price'=>null])->assertOk();
+        $this->assertNull($product->fresh()->wholesale_price);
+    }
 }

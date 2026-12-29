@@ -80,7 +80,7 @@ class PriceManagementController extends Controller
             })->values();
             $mayViewCost=Auth::user()->hasPermissionTo('product.cost.view') || Auth::user()->hasPermissionTo('product.cost.update');
             $scope=!empty($data['store_id'])&&!empty($data['inventory_id'])?'store_inventory':(!empty($data['store_id'])?'store':(!empty($data['inventory_id'])?'inventory':'global'));
-            return ['id'=>$product->id,'product_id'=>$product->id,'name'=>$product->name,'sku'=>$product->sku,'barcode'=>$product->barcode,'category_id'=>$product->category_id,'scope'=>$scope,'store_id'=>$data['store_id']??null,'inventory_id'=>$data['inventory_id']??null,'price'=>$base['price'],'cost'=>$mayViewCost?$base['cost']:null,'price_source'=>$base['price_source'],'cost_source'=>$mayViewCost?$base['cost_source']:null,'wholesale_tiers'=>$wholesale];
+            return ['id'=>$product->id,'product_id'=>$product->id,'name'=>$product->name,'sku'=>$product->sku,'barcode'=>$product->barcode,'category_id'=>$product->category_id,'scope'=>$scope,'store_id'=>$data['store_id']??null,'inventory_id'=>$data['inventory_id']??null,'price'=>$base['price'],'cost'=>$mayViewCost?$base['cost']:null,'price_source'=>$base['price_source'],'cost_source'=>$mayViewCost?$base['cost_source']:null,'wholesale_price'=>$product->wholesale_price,'wholesale_tiers'=>$wholesale];
         });
         return $page;
     }
@@ -89,18 +89,28 @@ class PriceManagementController extends Controller
     {
         $this->authorize('update', Product::class);
         $org=$this->org(); $product=Product::where('organization_id',$org)->findOrFail($productId);
-        $data=$request->validate(['scope'=>['required',Rule::in(['global','store','inventory','store_inventory'])],'store_id'=>'nullable|uuid','inventory_id'=>'nullable|uuid','price'=>'nullable|numeric|min:0','cost'=>'nullable|numeric|min:0']);
+        $data=$request->validate(['scope'=>['required',Rule::in(['global','store','inventory','store_inventory'])],'store_id'=>'nullable|uuid','inventory_id'=>'nullable|uuid','price'=>'nullable|numeric|min:0','cost'=>'nullable|numeric|min:0','wholesale_price'=>'nullable|numeric|min:0']);
         if (array_key_exists('cost',$data) && !Auth::user()->hasPermissionTo('product.cost.update')) abort(403,'No autorizado para modificar costos.');
         if (in_array($data['scope'],['store','store_inventory'])) Store::where('organization_id',$org)->findOrFail($data['store_id']??'');
         if (in_array($data['scope'],['inventory','store_inventory'])) Inventory::where('organization_id',$org)->findOrFail($data['inventory_id']??'');
         if ($data['scope']==='store_inventory' && !Inventory::where('organization_id',$org)->whereKey($data['inventory_id'])->where(function($q)use($data){$q->where('store_id',$data['store_id'])->orWhereHas('stores',fn($s)=>$s->where('stores.id',$data['store_id']));})->exists()) abort(422,'El almacén no pertenece a la tienda seleccionada.');
         $allowed=Auth::user()->allowedStoreIds();
         if ($allowed!==null && !empty($data['store_id']) && !in_array($data['store_id'],$allowed,true)) abort(403,'No autorizado para esta tienda.');
+        if ($allowed!==null && $data['scope']==='global') abort(403,'No autorizado para modificar precios globales.');
+        if ($allowed!==null && !empty($data['inventory_id'])) {
+            $inventory=Inventory::where('organization_id',$org)->findOrFail($data['inventory_id']);
+            if (!in_array($inventory->store_id,$allowed,true) && !$inventory->stores()->whereIn('stores.id',$allowed)->exists()) abort(403,'No autorizado para este almacén.');
+        }
+        if ($data['scope']!=='global' && array_key_exists('wholesale_price',$data)) abort(422,'El precio mayorista general se configura en alcance global.');
         if (!in_array($data['scope'],['store','store_inventory'],true)) $data['store_id']=null;
         if (!in_array($data['scope'],['inventory','store_inventory'],true)) $data['inventory_id']=null;
         if ($data['scope']==='global') {
-            $product->update(array_filter(['price'=>$data['price']??null,'cost'=>$data['cost']??null],fn($v)=>$v!==null));
-            return response()->json(['data'=>['product_id'=>$product->id,'scope'=>'global','price'=>$product->price,'cost'=>$product->cost]]);
+            $changes=array_filter(['price'=>$data['price']??null,'cost'=>$data['cost']??null],fn($v)=>$v!==null);
+            if (array_key_exists('wholesale_price',$data)) $changes['wholesale_price']=$data['wholesale_price'];
+            $product->update($changes);
+            $response=['product_id'=>$product->id,'scope'=>'global','price'=>$product->price,'wholesale_price'=>$product->wholesale_price];
+            if (Auth::user()->hasPermissionTo('product.cost.view') || Auth::user()->hasPermissionTo('product.cost.update')) $response['cost']=$product->cost;
+            return response()->json(['data'=>$response]);
         }
         $key=($data['store_id']??'-').'|'.($data['inventory_id']??'-');
         $changes=['scope'=>$data['scope'],'store_id'=>$data['store_id']??null,'inventory_id'=>$data['inventory_id']??null,'updated_by'=>Auth::id()];

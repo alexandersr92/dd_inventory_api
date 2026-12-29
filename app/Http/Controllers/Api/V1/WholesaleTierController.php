@@ -28,7 +28,7 @@ class WholesaleTierController extends Controller
     public function store(Request $request)
     {
         $this->authorize('create', Client::class);
-        $data = $request->validate(['name'=>'required|string|max:120','code'=>'required|string|max:40','is_active'=>'sometimes|boolean']);
+        $data = $request->validate(['name'=>'required|string|max:120','code'=>['required','string','max:40',Rule::unique('wholesale_tiers','code')->where('organization_id',$this->org())],'is_active'=>'sometimes|boolean']);
         $data['organization_id'] = $this->org();
         $tier = WholesaleTier::create($data);
         return response()->json(['data'=>$tier], 201);
@@ -80,6 +80,11 @@ class WholesaleTierController extends Controller
         if ($data['scope']==='store_inventory' && !Inventory::where('organization_id',$org)->whereKey($data['inventory_id'])->where(function($q)use($data){$q->where('store_id',$data['store_id'])->orWhereHas('stores',fn($s)=>$s->where('stores.id',$data['store_id']));})->exists()) abort(422,'El almacén no pertenece a la tienda seleccionada.');
         $allowed=Auth::user()->allowedStoreIds();
         if ($allowed!==null && !empty($data['store_id']) && !in_array($data['store_id'],$allowed,true)) abort(403,'No autorizado para esta tienda.');
+        if ($allowed!==null && $data['scope']==='global') abort(403,'No autorizado para modificar precios globales.');
+        if ($allowed!==null && !empty($data['inventory_id'])) {
+            $inventory=Inventory::where('organization_id',$org)->findOrFail($data['inventory_id']);
+            if (!in_array($inventory->store_id,$allowed,true) && !$inventory->stores()->whereIn('stores.id',$allowed)->exists()) abort(403,'No autorizado para este almacén.');
+        }
         if (!in_array($data['scope'],['store','store_inventory'],true)) $data['store_id']=null;
         if (!in_array($data['scope'],['inventory','store_inventory'],true)) $data['inventory_id']=null;
         $key=($data['store_id']??'-').'|'.($data['inventory_id']??'-');

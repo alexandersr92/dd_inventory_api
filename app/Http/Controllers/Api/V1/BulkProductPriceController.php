@@ -42,6 +42,7 @@ class BulkProductPriceController extends Controller
         if (!empty($data['store_id'])) Store::where('organization_id', $org)->findOrFail($data['store_id']);
         if (!empty($data['inventory_id'])) Inventory::where('organization_id', $org)->findOrFail($data['inventory_id']);
         $allowed=Auth::user()->allowedStoreIds();
+        if ($allowed!==null && $data['scope']==='global') abort(403,'No autorizado para modificar precios globales.');
         if ($allowed!==null && !empty($data['store_id']) && !in_array($data['store_id'],$allowed,true)) abort(403,'No autorizado para esta tienda.');
         if ($allowed!==null && !empty($data['inventory_id'])) {
             $inventory=Inventory::where('organization_id',$org)->findOrFail($data['inventory_id']);
