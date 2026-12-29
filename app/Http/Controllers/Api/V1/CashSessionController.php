@@ -478,7 +478,7 @@ class CashSessionController extends Controller
         return [$nio - $change, $usd];
     }
 
-    private function computeSessionTotals(CashSession $session)
+    public function computeSessionTotals(CashSession $session)
     {
         $invoices = Invoice::where('cash_session_id', $session->id)
             ->whereNotIn('invoice_status', ['proforma', 'draft', 'canceled'])
