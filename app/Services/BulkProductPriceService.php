@@ -30,7 +30,7 @@ class BulkProductPriceService
             'organization_id' => $org,
             'user_id' => (string) Auth::id(),
             'criteria' => $this->criteria($data),
-            'snapshot' => Hash::make(json_encode($rows)),
+            'snapshot' => hash('sha256', json_encode($rows)),
             'expires_at' => now()->addMinutes(10)->timestamp,
         ];
         $overridden = array_sum(array_map(fn ($r) => (int) $r['overrides_to_overwrite'], $rows));
@@ -59,7 +59,7 @@ class BulkProductPriceService
         return DB::transaction(function () use ($data, $payload, $org) {
             $products = $this->products($data, $org, true);
             $rows = $products->map(fn (Product $p) => $this->row($p, $data, $org))->values()->all();
-            if (!Hash::check(json_encode($rows), (string) ($payload['snapshot'] ?? ''))) {
+            if (!hash_equals((string) ($payload['snapshot'] ?? ''), hash('sha256', json_encode($rows)))) {
                 throw new ConflictHttpException('Los precios cambiaron después de la vista previa. Actualizá y volvé a revisar.');
             }
             $updated = 0;
@@ -137,12 +137,24 @@ class BulkProductPriceService
             'location_key' => ($data['store_id'] ?? '-').'|'.($data['inventory_id'] ?? '-')];
         $record = $scope === 'global' ? null : ProductLocationPrice::where($key)->first();
         $override = $record && $record->{$field} !== null;
-        if ($scope === 'global') $current = $base;
-        elseif ($override) $current = (float) $record->{$field};
-        elseif ($field === 'price' && !empty($data['inventory_id'])) {
-            $detail = DB::table('inventory_details')->where('product_id', $product->id)->where('inventory_id', $data['inventory_id'])->value('price');
-            $current = $detail !== null ? (float) $detail : $base;
-        } else $current = $base;
+        $current = $base;
+        if ($scope !== 'global') {
+            $sid=$data['store_id']??null; $iid=$data['inventory_id']??null;
+            $fallbackScopes=[];
+            if ($sid && $iid) $fallbackScopes[]=['store_inventory',$sid,$iid];
+            if ($sid) $fallbackScopes[]=['store',$sid,null];
+            if ($iid) $fallbackScopes[]=['inventory',null,$iid];
+            foreach ($fallbackScopes as [$fallbackScope,$fallbackStore,$fallbackInventory]) {
+                if ($fallbackScope===$scope && $fallbackStore===$sid && $fallbackInventory===$iid) continue;
+                $fallback=ProductLocationPrice::where('organization_id',$org)->where('product_id',$product->id)->where('scope',$fallbackScope)->where('store_id',$fallbackStore)->where('inventory_id',$fallbackInventory)->first();
+                if ($fallback && $fallback->{$field}!==null) { $current=(float)$fallback->{$field}; break; }
+            }
+            if ($current===$base && $field==='price' && $iid) {
+                $detail=DB::table('inventory_details')->where('product_id',$product->id)->where('inventory_id',$iid)->value('price');
+                if ($detail!==null) $current=(float)$detail;
+            }
+            if ($override) $current=(float)$record->{$field};
+        }
         $value = isset($data['value']) ? (float) $data['value'] : null;
         $after = match ($data['operation']) {
             'set' => $value,

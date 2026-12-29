@@ -59,7 +59,7 @@ class ProductResource extends JsonResource
             'name' => $this->name,
             'description' => $this->description,
             'image' =>  $this->image ? $imageURL : null,
-            'cost' => $this->cost,
+            'cost' => $request->user()?->hasPermissionTo('product.cost.view') || $request->user()?->hasPermissionTo('product.cost.update') ? $this->cost : null,
             'price' => $this->price,
             'wholesale_price' => $this->wholesale_price,
             'stock' => $totalStock,

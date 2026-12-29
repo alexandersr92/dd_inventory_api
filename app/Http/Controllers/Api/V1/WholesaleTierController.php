@@ -21,7 +21,7 @@ class WholesaleTierController extends Controller
 
     public function index()
     {
-        $this->authorize('viewAny', Client::class);
+        $this->authorize('index', Client::class);
         return response()->json(['data' => WholesaleTier::where('organization_id', $this->org())->withCount('rules')->orderBy('name')->get()]);
     }
 
@@ -77,6 +77,9 @@ class WholesaleTierController extends Controller
         if ($data['type']==='percentage' && (float)$data['value']>100) abort(422,'El porcentaje no puede superar 100.');
         if (in_array($data['scope'],['store','store_inventory'],true)) Store::where('organization_id',$org)->findOrFail($data['store_id']??'');
         if (in_array($data['scope'],['inventory','store_inventory'],true)) Inventory::where('organization_id',$org)->findOrFail($data['inventory_id']??'');
+        if ($data['scope']==='store_inventory' && !Inventory::where('organization_id',$org)->whereKey($data['inventory_id'])->where(function($q)use($data){$q->where('store_id',$data['store_id'])->orWhereHas('stores',fn($s)=>$s->where('stores.id',$data['store_id']));})->exists()) abort(422,'El almacén no pertenece a la tienda seleccionada.');
+        $allowed=Auth::user()->allowedStoreIds();
+        if ($allowed!==null && !empty($data['store_id']) && !in_array($data['store_id'],$allowed,true)) abort(403,'No autorizado para esta tienda.');
         if (!in_array($data['scope'],['store','store_inventory'],true)) $data['store_id']=null;
         if (!in_array($data['scope'],['inventory','store_inventory'],true)) $data['inventory_id']=null;
         $key=($data['store_id']??'-').'|'.($data['inventory_id']??'-');

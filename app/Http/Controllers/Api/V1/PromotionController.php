@@ -122,11 +122,13 @@ class PromotionController extends Controller
         $pricedItems = app(\App\Services\ProductPricingService::class)->apply(
             $data['items'], $org, $client?->id, $data['invoice_date'] ?? null, $data['inventory_id'] ?? null, $data['store_id'] ?? null
         );
-        return response()->json(['data' => ['items' => array_map(function($item) use($client) {
+        $mayViewCost=auth()->user()->hasPermissionTo('product.cost.view') || auth()->user()->hasPermissionTo('product.cost.update');
+        return response()->json(['data' => ['items' => array_map(function($item) use($client,$mayViewCost) {
                 $item['price_source'] = data_get($item,'pricing_snapshot.price_source','manual');
-                $item['cost_source'] = data_get($item,'pricing_snapshot.cost_source','global');
                 $item['wholesale_tier_id'] = $item['wholesale_tier_id'] ?? null;
                 $item['wholesale_tier_name'] = ($item['price_tier'] ?? 'retail') === 'wholesale' ? $client?->wholesaleTier?->name : null;
+                if ($mayViewCost) $item['cost_source'] = data_get($item,'pricing_snapshot.cost_source','global');
+                else { unset($item['cost']); }
                 return $item;
             }, $pricedItems),
             'total' => round(array_sum(array_map(fn($item) => (float)($item['grand_total'] ?? 0), $pricedItems)), 2),

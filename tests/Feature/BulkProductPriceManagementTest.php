@@ -68,7 +68,7 @@ class BulkProductPriceManagementTest extends TestCase
         $token = $preview->json('data.preview_token');
         $product->update(['price' => 105]);
         $this->postJson('/api/v1/prices/bulk/apply', [
-            'scope' => 'global', 'field' => 'price', 'operation' => 'set', 'value' => 110,
+            'scope' => 'global', 'product_ids' => [$product->id], 'field' => 'price', 'operation' => 'set', 'value' => 110,
             'overwrite_local' => false, 'preview_token' => $token,
         ])->assertStatus(409);
         $this->assertSame(105.0, (float) $product->fresh()->price);

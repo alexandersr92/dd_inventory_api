@@ -49,7 +49,7 @@ class ProductCollection extends ResourceCollection
                 'barcode' => $product->barcode,
                 'name' => $product->name,
                 'image' =>  $product->image ? $imageURL : null,
-                'cost' => $product->cost,
+                'cost' => $request->user()?->hasPermissionTo('product.cost.view') || $request->user()?->hasPermissionTo('product.cost.update') ? $product->cost : null,
                 'price' => $product->price,
                 'stock' =>  $totalStock,
                 'min_stock' => $product->min_stock,

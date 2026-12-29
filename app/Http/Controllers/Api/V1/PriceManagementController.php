@@ -27,30 +27,41 @@ class PriceManagementController extends Controller
         if ($storeId && $inventoryId) $scopes[]=['store_inventory',$storeId,$inventoryId];
         if ($storeId) $scopes[]=['store',$storeId,null];
         if ($inventoryId) $scopes[]=['inventory',null,$inventoryId];
+        $price=null; $cost=null; $priceSource='global'; $costSource='global';
         foreach ($scopes as [$scope,$store,$inventory]) {
             $row=ProductLocationPrice::where('organization_id',$org)->where('product_id',$product->id)->where('scope',$scope)
                 ->where('store_id',$store)->where('inventory_id',$inventory)->first();
-            if ($row) return ['price'=>$row->price ?? (float)$product->price,'cost'=>$row->cost ?? (float)$product->cost,'price_source'=>$row->price===null?'global':$scope,'cost_source'=>$row->cost===null?'global':$scope];
+            if ($row?->price !== null && $price === null) { $price=(float)$row->price; $priceSource=$scope; }
+            if ($row?->cost !== null && $cost === null) { $cost=(float)$row->cost; $costSource=$scope; }
         }
-        if ($inventoryId) {
+        if ($price === null && $inventoryId) {
             $detail=InventoryDetail::where('product_id',$product->id)->where('inventory_id',$inventoryId)->first();
-            if ($detail && $detail->price !== null) return ['price'=>(float)$detail->price,'cost'=>(float)$product->cost,'price_source'=>'legacy_inventory','cost_source'=>'global'];
+            if ($detail && $detail->price !== null) { $price=(float)$detail->price; $priceSource='legacy_inventory'; }
         }
-        return ['price'=>(float)$product->price,'cost'=>(float)$product->cost,'price_source'=>'global','cost_source'=>'global'];
+        return ['price'=>$price ?? (float)$product->price,'cost'=>$cost ?? (float)$product->cost,'price_source'=>$priceSource,'cost_source'=>$costSource];
     }
 
     public function index(Request $request)
     {
         $this->authorize('viewAny', Product::class);
-        $data=$request->validate(['search'=>'nullable|string|max:160','store_id'=>'nullable|uuid','inventory_id'=>'nullable|uuid','category_id'=>'nullable|uuid','wholesale_tier_id'=>'nullable|uuid','per_page'=>'nullable|integer|min:1|max:100']);
+        $data=$request->validate(['q'=>'nullable|string|max:160','search'=>'nullable|string|max:160','store_id'=>'nullable|uuid','inventory_id'=>'nullable|uuid','category_id'=>'nullable|uuid','wholesale_tier_id'=>'nullable|uuid','per_page'=>'nullable|integer|min:1|max:100']);
         $org=$this->org();
         if (!empty($data['store_id'])) Store::where('organization_id',$org)->findOrFail($data['store_id']);
         if (!empty($data['inventory_id'])) Inventory::where('organization_id',$org)->findOrFail($data['inventory_id']);
+        $allowed=Auth::user()->allowedStoreIds();
+        if ($allowed!==null) {
+            if (!empty($data['store_id']) && !in_array($data['store_id'],$allowed,true)) abort(403,'No autorizado para esta tienda.');
+            if (!empty($data['inventory_id'])) {
+                $inventory=Inventory::where('organization_id',$org)->findOrFail($data['inventory_id']);
+                if (!in_array($inventory->store_id,$allowed,true) && !$inventory->stores()->whereIn('stores.id',$allowed)->exists()) abort(403,'No autorizado para este almacén.');
+            }
+        }
         $q=Product::where('organization_id',$org)->with(['category'])->orderBy('name');
         if (!empty($data['category_id'])) $q->where('category_id',$data['category_id']);
-        if (!empty($data['search'])) $q->where(fn($w)=>$w->where('name','like','%'.$data['search'].'%')->orWhere('sku','like','%'.$data['search'].'%')->orWhere('barcode','like','%'.$data['search'].'%'));
+        $search=$data['q']??$data['search']??null;
+        if ($search) $q->where(fn($w)=>$w->where('name','like','%'.$search.'%')->orWhere('sku','like','%'.$search.'%')->orWhere('barcode','like','%'.$search.'%'));
         $page=$q->paginate($data['per_page']??25);
-        $tiers=WholesaleTier::where('organization_id',$org)->where('is_active',true)->get();
+        $tiers=WholesaleTier::where('organization_id',$org)->where('is_active',true)->when(!empty($data['wholesale_tier_id']),fn($t)=>$t->whereKey($data['wholesale_tier_id']))->get();
         $page->getCollection()->transform(function(Product $product) use($data,$tiers) {
             $base=$this->resolve($product,$data['store_id']??null,$data['inventory_id']??null);
             $wholesale=$tiers->map(function($tier) use($product,$data,$base) {
@@ -68,7 +79,8 @@ class PriceManagementController extends Controller
                 return ['id'=>$tier->id,'name'=>$tier->name,'code'=>$tier->code,'type'=>$rule->type,'value'=>$value,'effective_price'=>$price];
             })->values();
             $mayViewCost=Auth::user()->hasPermissionTo('product.cost.view') || Auth::user()->hasPermissionTo('product.cost.update');
-            return ['id'=>$product->id,'product_id'=>$product->id,'name'=>$product->name,'sku'=>$product->sku,'barcode'=>$product->barcode,'category_id'=>$product->category_id,'scope'=>'location','store_id'=>$data['store_id']??null,'inventory_id'=>$data['inventory_id']??null,'price'=>$base['price'],'cost'=>$mayViewCost?$base['cost']:null,'price_source'=>$base['price_source'],'cost_source'=>$mayViewCost?$base['cost_source']:null,'wholesale_tiers'=>$wholesale];
+            $scope=!empty($data['store_id'])&&!empty($data['inventory_id'])?'store_inventory':(!empty($data['store_id'])?'store':(!empty($data['inventory_id'])?'inventory':'global'));
+            return ['id'=>$product->id,'product_id'=>$product->id,'name'=>$product->name,'sku'=>$product->sku,'barcode'=>$product->barcode,'category_id'=>$product->category_id,'scope'=>$scope,'store_id'=>$data['store_id']??null,'inventory_id'=>$data['inventory_id']??null,'price'=>$base['price'],'cost'=>$mayViewCost?$base['cost']:null,'price_source'=>$base['price_source'],'cost_source'=>$mayViewCost?$base['cost_source']:null,'wholesale_tiers'=>$wholesale];
         });
         return $page;
     }
@@ -81,6 +93,9 @@ class PriceManagementController extends Controller
         if (array_key_exists('cost',$data) && !Auth::user()->hasPermissionTo('product.cost.update')) abort(403,'No autorizado para modificar costos.');
         if (in_array($data['scope'],['store','store_inventory'])) Store::where('organization_id',$org)->findOrFail($data['store_id']??'');
         if (in_array($data['scope'],['inventory','store_inventory'])) Inventory::where('organization_id',$org)->findOrFail($data['inventory_id']??'');
+        if ($data['scope']==='store_inventory' && !Inventory::where('organization_id',$org)->whereKey($data['inventory_id'])->where(function($q)use($data){$q->where('store_id',$data['store_id'])->orWhereHas('stores',fn($s)=>$s->where('stores.id',$data['store_id']));})->exists()) abort(422,'El almacén no pertenece a la tienda seleccionada.');
+        $allowed=Auth::user()->allowedStoreIds();
+        if ($allowed!==null && !empty($data['store_id']) && !in_array($data['store_id'],$allowed,true)) abort(403,'No autorizado para esta tienda.');
         if (!in_array($data['scope'],['store','store_inventory'],true)) $data['store_id']=null;
         if (!in_array($data['scope'],['inventory','store_inventory'],true)) $data['inventory_id']=null;
         if ($data['scope']==='global') {
@@ -91,6 +106,7 @@ class PriceManagementController extends Controller
         $changes=['scope'=>$data['scope'],'store_id'=>$data['store_id']??null,'inventory_id'=>$data['inventory_id']??null,'updated_by'=>Auth::id()];
         foreach (['price','cost'] as $field) if (array_key_exists($field,$data)) $changes[$field]=$data[$field];
         $row=ProductLocationPrice::updateOrCreate(['organization_id'=>$org,'product_id'=>$product->id,'location_key'=>$key],$changes);
+        if (!Auth::user()->hasPermissionTo('product.cost.view') && !Auth::user()->hasPermissionTo('product.cost.update')) $row->makeHidden(['cost']);
         return response()->json(['data'=>$row]);
     }
 

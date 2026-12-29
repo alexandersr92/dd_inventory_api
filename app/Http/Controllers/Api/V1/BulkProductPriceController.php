@@ -41,6 +41,12 @@ class BulkProductPriceController extends Controller
         $org = (string) Auth::user()->organization_id;
         if (!empty($data['store_id'])) Store::where('organization_id', $org)->findOrFail($data['store_id']);
         if (!empty($data['inventory_id'])) Inventory::where('organization_id', $org)->findOrFail($data['inventory_id']);
+        $allowed=Auth::user()->allowedStoreIds();
+        if ($allowed!==null && !empty($data['store_id']) && !in_array($data['store_id'],$allowed,true)) abort(403,'No autorizado para esta tienda.');
+        if ($allowed!==null && !empty($data['inventory_id'])) {
+            $inventory=Inventory::where('organization_id',$org)->findOrFail($data['inventory_id']);
+            if (!in_array($inventory->store_id,$allowed,true) && !$inventory->stores()->whereIn('stores.id',$allowed)->exists()) abort(403,'No autorizado para este almacén.');
+        }
         if ($data['scope'] === 'store_inventory' && !Inventory::where('organization_id', $org)->whereKey($data['inventory_id'])->where(function ($q) use ($data) {
             $q->where('store_id', $data['store_id'])->orWhereHas('stores', fn ($s) => $s->where('stores.id', $data['store_id']));
         })->exists()) abort(422, 'El almacén no pertenece a la tienda seleccionada.');
@@ -63,6 +69,8 @@ class BulkProductPriceController extends Controller
     {
         $this->authorize('viewAny', Product::class);
         $data = $request->validate(['limit' => 'nullable|integer|min:1|max:100']);
-        return response()->json(['data' => $service->history($product, $data['limit'] ?? 50)]);
+        $rows=$service->history($product, $data['limit'] ?? 50);
+        if (!Auth::user()->hasPermissionTo('product.cost.view') && !Auth::user()->hasPermissionTo('product.cost.update')) $rows=$rows->reject(fn($row)=>$row->field==='cost')->values();
+        return response()->json(['data' => $rows]);
     }
 }

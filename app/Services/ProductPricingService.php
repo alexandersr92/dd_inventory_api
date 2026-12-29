@@ -68,14 +68,15 @@ class ProductPricingService
             if ($storeId) $scopeRows[]=['store',$storeId,null];
             if ($inventoryId) $scopeRows[]=['inventory',null,$inventoryId];
             $location = null;
+            $locationPrice=null; $locationCost=null; $priceSource='global'; $costSource='global';
             foreach ($scopeRows as [$scope,$sid,$iid]) {
-                $location=ProductLocationPrice::where('organization_id',$organizationId)->where('product_id',$product->id)->where('scope',$scope)->where('store_id',$sid)->where('inventory_id',$iid)->first();
-                if ($location) break;
+                $candidate=ProductLocationPrice::where('organization_id',$organizationId)->where('product_id',$product->id)->where('scope',$scope)->where('store_id',$sid)->where('inventory_id',$iid)->first();
+                if ($candidate && $candidate->price !== null && $locationPrice===null) { $locationPrice=(float)$candidate->price; $priceSource=$scope; }
+                if ($candidate && $candidate->cost !== null && $locationCost===null) { $locationCost=(float)$candidate->cost; $costSource=$scope; }
+                if ($location===null && $candidate) $location=$candidate;
             }
-            $retailPrice = $location?->price;
-            $cost = $location?->cost;
-            $priceSource = $retailPrice !== null ? $location->scope : 'global';
-            $costSource = $cost !== null ? $location->scope : 'global';
+            $retailPrice = $locationPrice;
+            $cost = $locationCost;
             if ($retailPrice === null && $inventoryId) {
                 $inventoryPrice=InventoryDetail::where('product_id',$product->id)->where('inventory_id',$inventoryId)->value('price');
                 if ($inventoryPrice !== null) { $retailPrice=(float)$inventoryPrice; $priceSource='legacy_inventory'; }
@@ -84,9 +85,10 @@ class ProductPricingService
             if ($cost === null) $cost=(float)$product->cost;
             $tierRequested = ($item['price_tier'] ?? 'retail') === 'wholesale';
             $tierId=$client?->wholesale_tier_id;
+            $activeTier=$tierId ? \App\Models\WholesaleTier::where('organization_id',$organizationId)->where('is_active',true)->find($tierId) : null;
             $rule=null;
-            if ($tierRequested && $client && $tierId) {
-                $ruleQ=WholesalePriceRule::where('organization_id',$organizationId)->where('wholesale_tier_id',$tierId)->where('product_id',$product->id);
+            if ($tierRequested && $client && $activeTier) {
+                $ruleQ=WholesalePriceRule::where('organization_id',$organizationId)->where('wholesale_tier_id',$activeTier->id)->where('product_id',$product->id);
                 $ruleQ->where(function($query) use($storeId,$inventoryId) {
                     $query->where(fn($q)=>$q->where('scope','global'))
                         ->orWhere(fn($q)=>$q->where('scope','store')->where('store_id',$storeId)->whereNotNull('store_id'))
@@ -95,7 +97,7 @@ class ProductPricingService
                 });
                 $rule=$ruleQ->orderByRaw("CASE scope WHEN 'store_inventory' THEN 0 WHEN 'store' THEN 1 WHEN 'inventory' THEN 2 ELSE 3 END")->first();
             }
-            $tier = $tierRequested && $client && ($rule || (!$tierId && $client->wholesaler && $product->wholesale_price !== null)) ? 'wholesale' : 'retail';
+            $tier = $tierRequested && $client && ($rule || (!$tierId && $product->wholesale_price !== null)) ? 'wholesale' : 'retail';
             // Keep the existing POS retail/inventory price for regular sales. Only
             // replace it with a server-stored value when the explicit wholesale tier is
             // selected by a registered client.
@@ -106,7 +108,7 @@ class ProductPricingService
                     'fixed_amount'=>max(0,round($retailPrice-(float)$rule->value,2)),
                     default=>$retailPrice,
                 } : $product->wholesale_price)
-                : ($tierRequested ? $retailPrice : ($item['price'] ?? $retailPrice)));
+                : $retailPrice);
             $baseTotal = round($unitPrice * $qty, 2);
             $quotedPromotionDiscount = (float) data_get($item, 'pricing_snapshot.promotion_discount', 0);
             $manualDiscount = max(0, (float) ($item['discount'] ?? 0) - $quotedPromotionDiscount);
@@ -133,16 +135,21 @@ class ProductPricingService
                 $groups = (int) floor($qty / (float) $promo->buy_quantity);
                 $reward = Product::where('organization_id', $organizationId)->find($promo->reward_product_id);
                 if ($reward && $groups > 0) {
+                    $rewardCost=(float)$reward->cost; $rewardCostSource='global';
+                    foreach ($scopeRows as [$scope,$sid,$iid]) {
+                        $candidate=ProductLocationPrice::where('organization_id',$organizationId)->where('product_id',$reward->id)->where('scope',$scope)->where('store_id',$sid)->where('inventory_id',$iid)->first();
+                        if ($candidate && $candidate->cost !== null) { $rewardCost=(float)$candidate->cost; $rewardCostSource=$scope; break; }
+                    }
                     $giftItem = [
                         'item_type' => 'gift', 'product_id' => $reward->id,
                         'product_name' => $reward->name, 'sku' => $reward->sku,
                         'origin_product_id' => $product->id,
                         'inventory_id' => $item['inventory_id'] ?? $defaultInventoryId,
                         'quantity' => $groups * (float) $promo->reward_quantity,
-                        'price' => 0, 'cost' => (float) (ProductLocationPrice::where('organization_id',$organizationId)->where('product_id',$reward->id)->where('inventory_id',$inventoryId)->whereNotNull('cost')->value('cost') ?? $reward->cost), 'total' => 0,
+                        'price' => 0, 'cost' => $rewardCost, 'total' => 0,
                         'discount' => 0, 'tax' => 0, 'grand_total' => 0,
                         'price_tier' => 'gift', 'promotion_id' => $promo->id,
-                        'pricing_snapshot' => ['name' => $promo->name, 'type' => $promo->type, 'buy_quantity' => (float) $promo->buy_quantity, 'reward_quantity' => (float) $promo->reward_quantity, 'reward_product_id' => $reward->id, 'buy_product_id' => $product->id],
+                        'pricing_snapshot' => ['name' => $promo->name, 'type' => $promo->type, 'buy_quantity' => (float) $promo->buy_quantity, 'reward_quantity' => (float) $promo->reward_quantity, 'reward_product_id' => $reward->id, 'buy_product_id' => $product->id,'price_source'=>'promotion','cost_source'=>$rewardCostSource,'location_scope'=>$scopeRows[0][0]??'global'],
                     ];
                 }
             }
@@ -162,7 +169,7 @@ class ProductPricingService
                 'wholesale_tier_id' => $tier === 'wholesale' ? ($rule?->wholesale_tier_id ?? null) : null,
                 'pricing_snapshot' => array_filter(['name' => $promo?->name, 'type' => $promo?->type, 'value' => $promo?->value, 'buy_quantity' => $promo?->buy_quantity, 'reward_quantity' => $promo?->reward_quantity, 'reward_product_id' => $promo?->reward_product_id, 'promotion_discount' => $discount ?: null,
                     'price_source'=>$tier==='wholesale'?'wholesale_tier':$priceSource,'cost_source'=>$costSource,'location_scope'=>$location?->scope,
-                    'wholesale_tier_id'=>$tier==='wholesale'?$tierId:null,'wholesale_tier_name'=>$tier==='wholesale'?$client?->wholesaleTier?->name:null],fn($v)=>$v!==null),
+                    'wholesale_tier_id'=>$tier==='wholesale'?$tierId:null,'wholesale_tier_name'=>$tier==='wholesale'?$activeTier?->name:null],fn($v)=>$v!==null),
             ]);
             if ($giftItem) $result[] = $giftItem;
         }
