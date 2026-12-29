@@ -234,22 +234,38 @@ class InventoryAuditController extends Controller
     public function search(Request $request)
     {
         $grant=$this->requireSeller($request);
-        $data=$request->validate(['audit_id'=>'required|uuid','q'=>'required|string|max:160']);
+        $data=$request->validate(['audit_id'=>'required|uuid','q'=>'required_without:scope_id|nullable|string|max:160','scope_id'=>'required_without:q|nullable|uuid']);
         $audit=$this->sellerAudit($grant,$data['audit_id']);
-        $q=trim($data['q']);
-        if($q==='') return response()->json(['data'=>[]]);
-        $exact=$this->scopeQuery($audit)->where(fn($w)=>$w->where('barcode',$q)->orWhere('sku',$q))->limit(25)->get();
-        $rows=$exact->isNotEmpty()?$exact:$this->scopeQuery($audit)->where(fn($w)=>$w->where('product_name','like','%'.$q.'%')->orWhere('sku','like','%'.$q.'%'))->limit(25)->get();
+        if(!empty($data['scope_id'])){
+            $rows=$this->scopeQuery($audit)->where('id',$data['scope_id'])->get();
+        }else{
+            $q=trim($data['q']??'');
+            if($q==='') return response()->json(['data'=>[]]);
+            $exact=$this->scopeQuery($audit)->where(fn($w)=>$w->where('barcode',$q)->orWhere('sku',$q))->limit(25)->get();
+            $rows=$exact->isNotEmpty()?$exact:$this->scopeQuery($audit)->where(fn($w)=>$w->where('product_name','like','%'.$q.'%')->orWhere('sku','like','%'.$q.'%'))->limit(25)->get();
+        }
         return response()->json(['data'=>$rows->map(function($scope)use($audit){
             $snapshot=$this->snapshot($audit,$scope);
             if(!$snapshot) return null;
-            return (array)$scope+$snapshot+['already_counted'=>DB::table('inventory_audit_records')->where('audit_id',$audit->id)->where('scope_id',$scope->id)->exists()];
+            $previous=$this->recordsQuery($audit)->where('r.scope_id',$scope->id)->first();
+            $record=null;
+            if($previous){
+                $adjusted=$this->adjustedCount($previous,$snapshot);
+                $record=[
+                    'actual_quantity'=>(int)$previous->actual_quantity,
+                    'actual_price'=>(float)$previous->actual_price,
+                    'revision'=>(int)$previous->revision,
+                    'adjusted_quantity'=>$adjusted['adjusted_quantity'],
+                    'quantity_conflict'=>$adjusted['quantity_conflict'],
+                ];
+            }
+            return (array)$scope+$snapshot+['already_counted'=>$previous!==null,'record'=>$record];
         })->filter()->values()]);
     }
     public function record(Request $request)
     {
         $grant=$this->requireSeller($request);
-        $data=$request->validate(['audit_id'=>'required|uuid','scope_id'=>'required|uuid','observed_quantity'=>'required|integer','observed_price'=>'required|numeric|min:0|max:9999999999.99','quantity_correct'=>'required|boolean','price_correct'=>'required|boolean','actual_quantity'=>'required_if:quantity_correct,false|nullable|integer|min:0|max:2147483647','actual_price'=>'required_if:price_correct,false|nullable|numeric|min:0|max:9999999999.99']);
+        $data=$request->validate(['audit_id'=>'required|uuid','scope_id'=>'required|uuid','observed_quantity'=>'required|integer','observed_price'=>'required|numeric|min:0|max:9999999999.99','quantity_correct'=>'required|boolean','price_correct'=>'required|boolean','actual_quantity'=>'required_if:quantity_correct,false|nullable|integer|min:0|max:2147483647','actual_price'=>'required_if:price_correct,false|nullable|numeric|min:0|max:9999999999.99','observed_revision'=>'sometimes|integer|min:0']);
         return DB::transaction(function()use($grant,$data){
             $audit=$this->sellerAudit($grant,$data['audit_id'],true);
             if(!$audit->started_at)$this->auditQuery()->where('id',$audit->id)->update(['started_at'=>now()->format('Y-m-d H:i:s.u'),'updated_at'=>now()]);
@@ -262,6 +278,8 @@ class InventoryAuditController extends Controller
             $actualPrice=$data['price_correct']?$snapshot['price']:($data['actual_price']??null);
             if($actualQty===null||$actualPrice===null||$actualQty<0) throw ValidationException::withMessages(['actual_quantity'=>'Indicá una cantidad física no negativa y un precio válido.']);
             $old=DB::table('inventory_audit_records')->where('audit_id',$audit->id)->where('scope_id',$scope->id)->first();
+            // New clients send the previous revision (0 for a new count). Legacy clients remain compatible.
+            abort_if(array_key_exists('observed_revision',$data) && (int)$data['observed_revision']!==($old?(int)$old->revision:0),409,'Este registro ya cambió. Actualizá los datos y verificá de nuevo.');
             $history=$old?json_decode($old->history??'[]',true):[];
             if($old) $history[]=['expected_quantity'=>$old->expected_quantity,'actual_quantity'=>$old->actual_quantity,'expected_price'=>$old->expected_price,'actual_price'=>$old->actual_price,'counted_at'=>$old->counted_at,'movements_at_count'=>json_decode($old->movements_at_count??'[]',true),'seller_id'=>$old->seller_id];
             $key=['audit_id'=>$audit->id,'scope_id'=>$scope->id];
@@ -281,7 +299,13 @@ class InventoryAuditController extends Controller
             $audit=$this->sellerAudit($grant,$data['audit_id'],true);
             abort_unless($this->recordsQuery($audit)->exists(),422,'Registrá al menos un producto antes de finalizar.');
             $this->auditQuery()->where('id',$audit->id)->update(['status'=>'submitted','submitted_at'=>now(),'updated_at'=>now()]);
-            return response()->json(['message'=>'Inventario enviado a revisión. No puede modificarse.','summary'=>$this->summary($audit)]);
+            // Return the final immutable count list so the last auto-saved row is visible after locking.
+            $page=$this->recordsQuery($audit)->orderByDesc('r.counted_at')->paginate(50,['*'],'page',1);
+            $page->getCollection()->transform(function($row)use($audit){
+                $scope=(object)['inventory_detail_id'=>$row->inventory_detail_id,'product_id'=>$row->product_id];
+                return $this->numericRow($row)+$this->adjustedCount($row,$this->snapshot($audit,$scope));
+            });
+            return response()->json(['message'=>'Inventario enviado a revisión. No puede modificarse.','summary'=>$this->summary($audit),'records'=>$page]);
         });
     }
     public function show(Request $request,string $id)

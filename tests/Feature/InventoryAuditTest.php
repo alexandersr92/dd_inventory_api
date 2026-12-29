@@ -65,6 +65,7 @@ class InventoryAuditTest extends TestCase
         ])->assertCreated();
         $this->assertEquals(10,$this->stock->fresh()->quantity);
         $this->getJson('/api/v1/inventory-audits/seller/session?audit_id='.$id,$seller)->assertOk()->assertJsonPath('data.records.data.0.adjusted_quantity',8)->assertJsonPath('data.summary.pending',1);
+        $this->getJson('/api/v1/inventory-audits/seller/search?audit_id='.$id.'&scope_id='.$scope,$seller)->assertOk()->assertJsonPath('data.0.quantity',10)->assertJsonPath('data.0.record.adjusted_quantity',8)->assertJsonPath('data.0.record.actual_price',110);
         $this->postJson('/api/v1/inventory-audits/seller/finish',['audit_id'=>$id],$seller)->assertOk();
         $this->postJson('/api/v1/inventory-audits/seller/records',['audit_id'=>$id,'scope_id'=>$scope,'observed_quantity'=>10,'observed_price'=>100,'quantity_correct'=>true,'price_correct'=>true],$seller)->assertNotFound();
         $this->postJson('/api/v1/inventory-audits/admin/sessions/'.$id.'/apply',['reason'=>'Unauthorized','corrections'=>[]],$seller)->assertForbidden();
@@ -109,6 +110,32 @@ class InventoryAuditTest extends TestCase
         $this->assertEquals(10,$this->stock->fresh()->quantity);
         $this->assertDatabaseMissing('product_location_prices',['product_id'=>$this->item->id]);
     }
+    public function test_fast_count_edit_returns_saved_values_and_rejects_stale_revision():void {
+        $id=$this->open($this->admin());$seller=$this->seller();
+        $scope=$this->recordCount($id,$seller);
+        $this->getJson('/api/v1/inventory-audits/seller/search?audit_id='.$id.'&scope_id='.$scope,$seller)
+            ->assertOk()->assertJsonPath('data.0.id',$scope)
+            ->assertJsonPath('data.0.record.actual_quantity',10)
+            ->assertJsonPath('data.0.record.actual_price',110)
+            ->assertJsonPath('data.0.record.adjusted_quantity',10)
+            ->assertJsonPath('data.0.record.quantity_conflict',false)
+            ->assertJsonPath('data.0.record.revision',1);
+        $payload=['audit_id'=>$id,'scope_id'=>$scope,'observed_quantity'=>12,'observed_price'=>100,
+            'quantity_correct'=>true,'price_correct'=>true,'observed_revision'=>0];
+        $this->postJson('/api/v1/inventory-audits/seller/records',$payload,$seller)->assertStatus(409);
+        $payload['observed_revision']=1;
+        $this->postJson('/api/v1/inventory-audits/seller/records',$payload,$seller)->assertOk()->assertJsonPath('summary.counted',1)->assertJsonPath('summary.correct',1);
+        $this->getJson('/api/v1/inventory-audits/seller/search?audit_id='.$id.'&q=10000001',$seller)->assertOk()
+            ->assertJsonPath('data.0.record.actual_quantity',12)
+            ->assertJsonPath('data.0.record.actual_price',100)
+            ->assertJsonPath('data.0.record.revision',2);
+        $this->assertEquals(12,$this->stock->fresh()->quantity);
+        $this->assertDatabaseCount('inventory_audit_records',1);
+        $this->postJson('/api/v1/inventory-audits/seller/finish',['audit_id'=>$id],$seller)->assertOk()->assertJsonPath('summary.counted',1)->assertJsonPath('records.total',1)->assertJsonPath('records.data.0.revision',2);
+        $this->getJson('/api/v1/inventory-audits/seller/search?audit_id='.$id.'&scope_id='.$scope,$seller)->assertNotFound();
+        $this->postJson('/api/v1/inventory-audits/seller/records',$payload,$seller)->assertNotFound();
+    }
+
     public function test_fractional_counts_are_rejected_for_integer_stock_schema():void {
         $id=$this->open($this->admin());$seller=$this->seller();
         $scope=$this->getJson('/api/v1/inventory-audits/seller/search?audit_id='.$id.'&q=10000001',$seller)->assertOk()->json('data.0.id');
