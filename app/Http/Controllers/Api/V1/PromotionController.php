@@ -104,6 +104,8 @@ class PromotionController extends Controller
         $this->authorize('create', Invoice::class);
         $data = $request->validate([
             'client_id' => ['nullable', 'uuid'],
+            'store_id' => ['nullable', 'uuid'],
+            'inventory_id' => ['nullable', 'uuid'],
             'invoice_date' => ['nullable', 'date'],
             'items' => ['required', 'array', 'min:1'],
             'items.*.product_id' => ['required', 'uuid'],
@@ -118,9 +120,15 @@ class PromotionController extends Controller
         $client = null;
         if (!empty($data['client_id'])) $client = Client::where('organization_id', $org)->findOrFail($data['client_id']);
         $pricedItems = app(\App\Services\ProductPricingService::class)->apply(
-            $data['items'], $org, $client?->id, $data['invoice_date'] ?? null
+            $data['items'], $org, $client?->id, $data['invoice_date'] ?? null, $data['inventory_id'] ?? null, $data['store_id'] ?? null
         );
-        return response()->json(['data' => ['items' => $pricedItems,
+        return response()->json(['data' => ['items' => array_map(function($item) use($client) {
+                $item['price_source'] = data_get($item,'pricing_snapshot.price_source','manual');
+                $item['cost_source'] = data_get($item,'pricing_snapshot.cost_source','global');
+                $item['wholesale_tier_id'] = $item['wholesale_tier_id'] ?? null;
+                $item['wholesale_tier_name'] = $client?->wholesaleTier?->name;
+                return $item;
+            }, $pricedItems),
             'total' => round(array_sum(array_map(fn($item) => (float)($item['grand_total'] ?? 0), $pricedItems)), 2),
             'discount' => round(array_sum(array_map(fn($item) => (float)($item['discount'] ?? 0), $pricedItems)), 2),
         ]]);
