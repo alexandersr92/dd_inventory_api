@@ -495,7 +495,7 @@ class InvoiceController extends Controller
             }
 
             $processedProducts[] = [
-                'item_type' => 'product',
+                'item_type' => $itemType === 'gift' ? 'gift' : 'product',
                 'description' => null,
                 'product_id' => $prodId,
                 'inventory_id' => $invId,
@@ -513,6 +513,22 @@ class InvoiceController extends Controller
         }
 
         $totalItems = 0;
+
+        // Gifts must come from real stock, including when qualifying and reward rows
+        // share a product/inventory (e.g. 2x1). Lock those rows before the sale.
+        if (!$isDraft && !$isProforma) {
+            $byStock = collect($processedProducts)->filter(fn ($line) => !empty($line['product_id']))
+                ->groupBy(fn ($line) => $line['inventory_id'].'|'.$line['product_id']);
+            foreach ($byStock as $lines) {
+                if (!$lines->contains(fn ($line) => ($line['item_type'] ?? '') === 'gift')) continue;
+                $first = $lines->first();
+                $stock = InventoryDetail::where('inventory_id', $first['inventory_id'])->where('product_id', $first['product_id'])->lockForUpdate()->first();
+                $needed = $lines->sum(fn ($line) => max(0, (float) $line['quantity']));
+                if (!$stock || (float) $stock->quantity < $needed) {
+                    return response()->json(['message' => 'No hay existencias suficientes para entregar la regalía.'], 422);
+                }
+            }
+        }
 
         foreach ($processedProducts as $product) {
             $quantity = $product['quantity'];
@@ -592,12 +608,15 @@ class InvoiceController extends Controller
         $hasServerPricing = collect($processedProducts)->contains(fn ($line) =>
             !empty($line['promotion_id']) || ($line['price_tier'] ?? 'retail') === 'wholesale' || ($line['item_type'] ?? '') === 'gift'
         );
-        if ($hasServerPricing) {
+        if ($hasServerPricing || $request->filled('pricing_expected_total')) {
             $calculatedGrandTotal = max(0, round(
                 array_sum(array_map(fn ($line) => (float) ($line['grand_total'] ?? 0), $processedProducts))
                 + (float) ($request->tax ?? 0) - (float) ($request->discount ?? 0),
                 2
             ));
+            if ($request->filled('pricing_expected_total') && abs((float)$request->pricing_expected_total - $calculatedGrandTotal) > 0.01) {
+                return response()->json(['message' => 'El total cambió. Confirma los precios actualizados antes de facturar.', 'error_code' => 'PRICING_CHANGED'], 409);
+            }
             $invoiceData['grand_total'] = $calculatedGrandTotal;
             $request->merge(['grand_total' => $calculatedGrandTotal]);
             if ($request->payment_method === 'MULTIPLE') {
@@ -718,10 +737,10 @@ class InvoiceController extends Controller
                 'discount' => $product['discount'] ?? 0,
                 'tax' => $product['tax'] ?? 0,
                 'grand_total' => $product['grand_total'] ?? $product['total'],
-                'sort_order' => $index
-                , 'price_tier' => $product['price_tier'] ?? 'retail'
-                , 'promotion_id' => $product['promotion_id'] ?? null
-                , 'pricing_snapshot' => $product['pricing_snapshot'] ?? null
+                'sort_order' => $index,
+                'price_tier' => $product['price_tier'] ?? 'retail',
+                'promotion_id' => $product['promotion_id'] ?? null,
+                'pricing_snapshot' => $product['pricing_snapshot'] ?? null,
             ]);
 
             // Si es proforma, borrador o concepto libre, no alteramos el inventario

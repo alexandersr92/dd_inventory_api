@@ -17,7 +17,8 @@ class ProductPricingService
         $client = $clientId ? Client::where('organization_id', $organizationId)->find($clientId) : null;
         if ($clientId && !$client) throw ValidationException::withMessages(['client_id' => 'El cliente no pertenece a esta organización.']);
         $tz = config('app.business_timezone', 'America/Managua');
-        $date = $invoiceDate ? CarbonImmutable::parse($invoiceDate, $tz)->endOfDay() : CarbonImmutable::now($tz);
+        // Promotions apply at the moment of sale/quote, not a user-supplied backdate.
+        $date = CarbonImmutable::now($tz);
         $result = [];
 
         foreach ($items as $item) {
@@ -34,6 +35,7 @@ class ProductPricingService
             }
             $product = $productId ? Product::where('organization_id', $organizationId)->find($productId) : null;
             if (!$product) {
+                if ($productId) throw ValidationException::withMessages(['product_id' => 'El producto no pertenece a esta organización.']);
                 // Preserve the existing SKU-import fallback for integrations; only registered
                 // products can receive server-derived wholesale/promotional prices.
                 $result[] = $item;
@@ -41,13 +43,13 @@ class ProductPricingService
             }
 
             $qty = (float) ($item['quantity'] ?? 0);
-            if ($qty <= 0) throw ValidationException::withMessages(['products' => 'La cantidad de producto debe ser mayor a cero.']);
+            if ($qty <= 0) { $result[] = $item; continue; } // Preserve existing return-line behavior.
             $tierRequested = ($item['price_tier'] ?? 'retail') === 'wholesale';
             $tier = $tierRequested && $client && $product->wholesale_price !== null ? 'wholesale' : 'retail';
             // Keep the existing POS retail/inventory price for regular sales. Only
             // replace it with a server-stored value when the explicit wholesale tier is
             // selected by a registered client.
-            $unitPrice = (float) ($tier === 'wholesale' ? $product->wholesale_price : ($item['price'] ?? $product->price));
+            $unitPrice = (float) ($tier === 'wholesale' ? $product->wholesale_price : ($tierRequested ? $product->price : ($item['price'] ?? $product->price)));
             $baseTotal = round($unitPrice * $qty, 2);
             $quotedPromotionDiscount = (float) data_get($item, 'pricing_snapshot.promotion_discount', 0);
             $manualDiscount = max(0, (float) ($item['discount'] ?? 0) - $quotedPromotionDiscount);

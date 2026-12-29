@@ -13,6 +13,7 @@ use Illuminate\Validation\Rule;
 
 class PromotionController extends Controller
 {
+    use \Illuminate\Foundation\Auth\Access\AuthorizesRequests;
     private function orgId(): string { return (string) Auth::user()->organization_id; }
 
     public function index()
@@ -40,7 +41,8 @@ class PromotionController extends Controller
     {
         $this->authorize('update', Product::class);
         $promotion = Promotion::where('organization_id', $this->orgId())->findOrFail($id);
-        $promotion->fill($this->validated($request, true))->save();
+        $request->merge(array_merge($promotion->only(['name', 'type', 'is_active', 'priority', 'value', 'buy_quantity', 'buy_product_id', 'reward_quantity', 'reward_product_id']), $request->all()));
+        $promotion->fill($this->validated($request))->save();
         return response()->json(['data' => $promotion->fresh()]);
     }
 
@@ -65,7 +67,7 @@ class PromotionController extends Controller
             'ends_at' => ['nullable', 'date', 'after_or_equal:starts_at'],
             'value' => ['nullable', 'numeric', 'gt:0'],
             'buy_quantity' => ['nullable', 'numeric', 'gt:0'],
-            'buy_product_id' => ['nullable', 'uuid'],
+            'buy_product_id' => ['required', 'uuid'],
             'reward_quantity' => ['nullable', 'numeric', 'gt:0'],
             'reward_product_id' => ['nullable', 'uuid'],
         ]);
@@ -107,6 +109,10 @@ class PromotionController extends Controller
             'items.*.product_id' => ['required', 'uuid'],
             'items.*.quantity' => ['required', 'numeric', 'gt:0'],
             'items.*.price_tier' => ['nullable', Rule::in(['retail', 'wholesale'])],
+            'items.*.inventory_id' => ['nullable', 'uuid'],
+            'items.*.price' => ['nullable', 'numeric', 'min:0'],
+            'items.*.discount' => ['nullable', 'numeric', 'min:0'],
+            'items.*.tax' => ['nullable', 'numeric', 'min:0'],
         ]);
         $org = $this->orgId();
         $client = null;

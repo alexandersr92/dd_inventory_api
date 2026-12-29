@@ -47,9 +47,10 @@ Existing flows to preserve: standard product `price`; registered `clients`; invo
 - [x] Identify API draft, direct issue, conversion, replacement, inventory, and offline paths; confirm Seller repository identity.
 - [x] Create isolated clean API/Core/Admin/Seller clones from current `main`, each on `feat/promotions-wholesale`; no original working trees modified.
 - [x] Record architecture and detailed rollout/test plan in this file.
-- [ ] Implement and validate schema/API/pricing/UI across the four repos.
-- [ ] Run tests/builds and inspect final diffs.
-- [ ] Deliver only isolated branch outputs; no merge/deploy/production migration.
+- [x] Implement additive schema, API promotion CRUD/quote and pricing integration, Admin configuration/checkout, and shared Core contracts in isolated branches. Seller integration is coordinated separately.
+- [x] Run Core build, Admin build/type checks and tests; API real MySQL regression and promotion quote/issue/reversal checks in disposable database.
+- [ ] Before release, validate final combined staging UI with the Seller PR, expired-rule draft conversion, credit/multiple-payment, alternate store inventory, gift stock shortages, duplicate lines, replacement/receipt rendering and offline replay. Draft PRs intentionally remain unmerged.
+- [x] Deliver only isolated feature branches; no production migration, main merge or deployment performed.
 
 ## Known implementation risks
 
@@ -57,3 +58,4 @@ Existing flows to preserve: standard product `price`; registered `clients`; invo
 - Existing free-item invoice detail rows have no product/inventory identity, so they cannot represent a real gift with stock movement. Gifts need a product-backed, zero-priced detail path.
 - Invoice cancellation/replacement and credit-abono reversal interact with inventory and balances. Pricing changes must not modify past issued data or old credit behavior; replacement must use a new confirmed snapshot.
 - Seller has an offline queue; current promotions cannot be verified without API. This is intentionally a conflict/review path, not a reason to claim offline promotion validity.
+- First implementation retains existing manually entered retail prices for compatibility; pricing rules, wholesale eligibility and gifts are resolved by the server. Payment confirmation uses optional `pricing_expected_total` to reject changed quotes on issue. Promotions are evaluated at current business time rather than a caller-supplied backdate. Additional line-level eligibility/stacking and UI QA remain release gates.
