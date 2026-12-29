@@ -27,6 +27,8 @@ class ClientResource extends JsonResource
             'country' => $this->country,
             'status' => $this->is_active,
             'wholesaler' => $this->wholesaler,
+            'wholesale_tier_id' => $this->wholesale_tier_id,
+            'wholesale_tier' => $this->whenLoaded('wholesaleTier', fn () => $this->wholesaleTier?->only(['id','name','code','is_active'])),
             'has_credit' => true,
             'notes' => $this->notes,
             'stores' => $this->stores,

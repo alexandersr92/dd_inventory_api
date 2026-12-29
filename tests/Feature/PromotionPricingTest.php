@@ -59,7 +59,8 @@ class PromotionPricingTest extends TestCase
         $gift = Product::factory()->create(['organization_id' => $org->id, 'price' => 50]);
         Promotion::create(['organization_id' => $org->id, 'name' => 'Compra 2 y recibe 1', 'type' => 'buy_x_get_y', 'is_active' => true, 'priority' => 1, 'buy_product_id' => $buy->id, 'buy_quantity' => 2, 'reward_product_id' => $gift->id, 'reward_quantity' => 1]);
 
-        $result = app(ProductPricingService::class)->apply([['product_id' => $buy->id, 'quantity' => 4, 'price' => 100, 'inventory_id' => 'inventory-id']], $org->id, null);
+        $inventory = Inventory::factory()->create(['organization_id' => $org->id]);
+        $result = app(ProductPricingService::class)->apply([['product_id' => $buy->id, 'quantity' => 4, 'price' => 100, 'inventory_id' => $inventory->id]], $org->id, null);
 
         $this->assertCount(2, $result);
         $this->assertSame('gift', $result[1]['item_type']);
@@ -80,7 +81,7 @@ class PromotionPricingTest extends TestCase
         $inventory = Inventory::factory()->create(['organization_id' => $org->id, 'store_id' => $store->id]);
         $buy = Product::factory()->create(['organization_id' => $org->id, 'price' => 100]);
         $gift = Product::factory()->create(['organization_id' => $org->id, 'price' => 50]);
-        $buyStock = InventoryDetail::factory()->create(['inventory_id' => $inventory->id, 'product_id' => $buy->id, 'quantity' => 10]);
+        $buyStock = InventoryDetail::factory()->create(['inventory_id' => $inventory->id, 'product_id' => $buy->id, 'quantity' => 10, 'price' => 100]);
         $giftStock = InventoryDetail::factory()->create(['inventory_id' => $inventory->id, 'product_id' => $gift->id, 'quantity' => 10]);
         $promo = $this->postJson('/api/v1/promotions', ['name' => 'Compra 2 y recibe 1', 'type' => 'buy_x_get_y', 'buy_product_id' => $buy->id, 'buy_quantity' => 2, 'reward_product_id' => $gift->id, 'reward_quantity' => 1])->assertCreated()->json('data.id');
         $items = [['product_id' => $buy->id, 'inventory_id' => $inventory->id, 'quantity' => 2, 'price' => 100]];

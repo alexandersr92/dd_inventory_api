@@ -36,7 +36,7 @@ class InvoiceResource extends JsonResource
             'invoice_type' => $this->invoice_type,
             'seller_id' => $this->seller_id ?? null,
             'seller' => $this->seller->name ?? null,
-            'invoice_details' => $this->invoiceDetails->map(function($invoiceDetail) {
+            'invoice_details' => $this->invoiceDetails->map(function($invoiceDetail) use ($request) {
                 return [
                     'id' => $invoiceDetail->id,
                     'item_type' => $invoiceDetail->item_type ?? 'product',
@@ -48,7 +48,7 @@ class InvoiceResource extends JsonResource
                     'inventory_id' => $invoiceDetail->inventory_id,
                     'quantity' => $invoiceDetail->quantity,
                     'price' => $invoiceDetail->price,
-                    'cost' => $invoiceDetail->cost,
+                    'cost' => $request->user()?->hasPermissionTo('product.cost.view') || $request->user()?->hasPermissionTo('product.cost.update') ? $invoiceDetail->cost : null,
                     'total' => $invoiceDetail->total,
                     'discount' => $invoiceDetail->discount,
                     'tax' => $invoiceDetail->tax,

@@ -25,6 +25,7 @@ class Client extends Model
         'country',
         'notes',
         'wholesaler',
+        'wholesale_tier_id',
         'status',
         'notes'
     ];
@@ -32,6 +33,11 @@ class Client extends Model
     public function organization()
     {
         return $this->belongsTo(Organization::class);
+    }
+
+    public function wholesaleTier()
+    {
+        return $this->belongsTo(WholesaleTier::class, 'wholesale_tier_id');
     }
 
     public function stores()
