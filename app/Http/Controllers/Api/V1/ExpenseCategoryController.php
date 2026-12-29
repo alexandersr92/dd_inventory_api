@@ -10,11 +10,18 @@ use Symfony\Component\HttpFoundation\Response;
 
 class ExpenseCategoryController extends Controller
 {
+    private function authorizePermission(string $permission): void
+    {
+        $user=Auth::user(); $isOwner=$user && $user->organization && $user->id===$user->organization->owner_id;
+        if(!$isOwner){$exists=\Spatie\Permission\Models\Permission::where('name',$permission)->where('guard_name','web')->exists(); if(!$user || !$exists || !$user->hasPermissionTo($permission)) abort(403,'No autorizado.');}
+    }
+
     /**
      * Display a listing of the resource.
      */
     public function index()
     {
+        $this->authorizePermission('expense.index');
         $orgId = Auth::user()->organization_id;
         $categories = ExpenseCategory::where('organization_id', $orgId)->orderBy('name')->get();
 
@@ -26,6 +33,7 @@ class ExpenseCategoryController extends Controller
      */
     public function store(Request $request)
     {
+        $this->authorizePermission('expense.create');
         $request->validate([
             'name' => 'required|string|max:255',
             'is_active' => 'sometimes|boolean',
@@ -57,6 +65,7 @@ class ExpenseCategoryController extends Controller
      */
     public function update(Request $request, $id)
     {
+        $this->authorizePermission('expense.update');
         $request->validate([
             'name' => 'required|string|max:255',
             'is_active' => 'sometimes|boolean',
@@ -90,6 +99,7 @@ class ExpenseCategoryController extends Controller
      */
     public function destroy($id)
     {
+        $this->authorizePermission('expense.cancel');
         $orgId = Auth::user()->organization_id;
         $category = ExpenseCategory::where('organization_id', $orgId)->findOrFail($id);
 

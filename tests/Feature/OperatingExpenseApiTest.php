@@ -3,6 +3,9 @@
 namespace Tests\Feature;
 
 use App\Models\ExpenseCategory;
+use App\Models\Credit;
+use App\Models\CreditDetail;
+use App\Models\Client;
 use App\Models\Invoice;
 use App\Models\InvoiceDetail;
 use App\Models\Inventory;
@@ -70,8 +73,33 @@ class OperatingExpenseApiTest extends TestCase
         $product=Product::factory()->create(['organization_id'=>$this->org->id,'price'=>1000,'cost'=>600]);
         $invoice=Invoice::create(['id'=>(string)Str::uuid(),'user_id'=>$this->owner->id,'organization_id'=>$this->org->id,'store_id'=>$this->store->id,'invoice_number'=>'EXP-RPT-1','invoice_date'=>'2026-12-10','client_name'=>'Walk-in','total'=>2000,'discount'=>0,'tax'=>0,'grand_total'=>2000,'paid_in_nio'=>1500,'paid_in_usd'=>0,'exchange_rate'=>36.5,'invoice_status'=>'credit','invoice_type'=>'credit']);
         InvoiceDetail::create(['invoice_id'=>$invoice->id,'product_id'=>$product->id,'inventory_id'=>$inventory->id,'quantity'=>2,'price'=>1000,'cost'=>600,'total'=>2000,'discount'=>0,'tax'=>0,'grand_total'=>2000]);
-        OperatingExpense::create(['organization_id'=>$this->org->id,'store_id'=>$this->store->id,'user_id'=>$this->owner->id,'description'=>'Delivery','document_date'=>'2026-12-10','subtotal'=>300,'tax'=>0,'total'=>300,'paid_amount'=>200,'status'=>'partial','currency'=>'NIO']);
+        $expense=OperatingExpense::create(['organization_id'=>$this->org->id,'store_id'=>$this->store->id,'user_id'=>$this->owner->id,'description'=>'Delivery','document_date'=>'2026-12-10','subtotal'=>300,'tax'=>0,'total'=>300,'paid_amount'=>200,'status'=>'partial','currency'=>'NIO']);
+        \App\Models\OperatingExpensePayment::create(['organization_id'=>$this->org->id,'expense_id'=>$expense->id,'amount'=>200,'payment_date'=>'2026-12-15','method'=>'cash','user_id'=>$this->owner->id]);
+        $prior=OperatingExpense::create(['organization_id'=>$this->org->id,'store_id'=>$this->store->id,'user_id'=>$this->owner->id,'description'=>'Renta anterior','document_date'=>'2026-11-15','subtotal'=>50,'tax'=>0,'total'=>50,'paid_amount'=>50,'status'=>'paid','currency'=>'NIO']);
+        \App\Models\OperatingExpensePayment::create(['organization_id'=>$this->org->id,'expense_id'=>$prior->id,'amount'=>50,'payment_date'=>'2026-12-16','method'=>'cash','user_id'=>$this->owner->id]);
+        $client=Client::factory()->create(['organization_id'=>$this->org->id]);
+        Credit::create(['user_id'=>$this->owner->id,'organization_id'=>$this->org->id,'store_id'=>$this->store->id,'client_id'=>$client->id,'invoice_id'=>$invoice->id,'total'=>2000,'debt'=>300,'credit_status'=>'active']);
+        $creditId=Credit::where('invoice_id',$invoice->id)->firstOrFail()->id;
+        CreditDetail::create(['credit_id'=>$creditId,'amount'=>1500,'date'=>'2026-12-10','payment_method'=>'CASH']);
+        CreditDetail::create(['credit_id'=>$creditId,'amount'=>200,'date'=>'2026-12-20','payment_method'=>'CASH']);
         $this->getJson('/api/v1/financial-reports?date_from=2026-12-01&date_to=2026-12-31&store_id='.$this->store->id)
-            ->assertOk()->assertJsonPath('sales_gross',2000)->assertJsonPath('net_sales',2000)->assertJsonPath('cogs',1200)->assertJsonPath('gross_profit',800)->assertJsonPath('expenses',300)->assertJsonPath('operating_result',500)->assertJsonPath('cash_collected',1500)->assertJsonPath('cash_expenses',200)->assertJsonPath('net_cash',1300)->assertJsonPath('credit_outstanding',500);
+            ->assertOk()->assertJsonPath('sales_gross',2000)->assertJsonPath('net_sales',2000)->assertJsonPath('cogs',1200)->assertJsonPath('gross_profit',800)->assertJsonPath('expenses',300)->assertJsonPath('operating_result',500)->assertJsonPath('cash_collected',1700)->assertJsonPath('cash_expenses',250)->assertJsonPath('net_cash',1450)->assertJsonPath('credit_outstanding',300);
+    }
+
+    public function test_shared_expense_allocation_is_counted_only_for_selected_store(): void
+    {
+        $otherStore=Store::factory()->create(['organization_id'=>$this->org->id]);
+        $expense=$this->postJson('/api/v1/expenses',$this->payload(['store_id'=>null,'total'=>300,'allocations'=>[['store_id'=>$this->store->id,'amount'=>120],['store_id'=>$otherStore->id,'amount'=>180]]]))->assertCreated()->json();
+        $this->assertNull($expense['store_id']);
+        $this->postJson('/api/v1/expenses/'.$expense['id'].'/payments',['amount'=>300,'payment_date'=>'2026-12-16','method'=>'transfer'])->assertCreated();
+        $report=$this->getJson('/api/v1/financial-reports?date_from=2026-12-01&date_to=2026-12-31&store_id='.$this->store->id)->assertOk();
+        $this->assertSame(120.0,(float)$report->json('expenses'));
+        $this->assertSame(120.0,(float)$report->json('cash_expenses'));
+    }
+
+    public function test_non_owner_without_financial_permissions_cannot_read_report(): void
+    {
+        $user=User::factory()->create(['organization_id'=>$this->org->id]);
+        $this->actingAs($user)->getJson('/api/v1/financial-reports?date_from=2026-12-01&date_to=2026-12-31')->assertForbidden();
     }
 }

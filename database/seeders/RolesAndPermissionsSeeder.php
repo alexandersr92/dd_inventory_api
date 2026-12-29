@@ -181,6 +181,14 @@ class RolesAndPermissionsSeeder extends Seeder
             ['name' => 'report.delete', 'display_name' => 'Eliminar Reporte', 'guard_name' => 'web'],
             ['name' => 'report.download', 'display_name' => 'Descargar Reporte', 'guard_name' => 'web'],
 
+            // Gastos y finanzas operativas
+            ['name' => 'expense.index', 'display_name' => 'Ver Gastos', 'guard_name' => 'web'],
+            ['name' => 'expense.create', 'display_name' => 'Registrar Gastos', 'guard_name' => 'web'],
+            ['name' => 'expense.update', 'display_name' => 'Editar Gastos', 'guard_name' => 'web'],
+            ['name' => 'expense.payment', 'display_name' => 'Registrar Pagos de Gastos', 'guard_name' => 'web'],
+            ['name' => 'expense.cancel', 'display_name' => 'Anular Gastos', 'guard_name' => 'web'],
+            ['name' => 'financial-report.index', 'display_name' => 'Ver Reporte Financiero', 'guard_name' => 'web'],
+
             // Configuraciones
             ['name' => 'setting.index', 'display_name' => 'Ver Configuraciones', 'guard_name' => 'web'],
             ['name' => 'setting.store', 'display_name' => 'Guardar Configuración', 'guard_name' => 'web'],
@@ -225,6 +233,7 @@ class RolesAndPermissionsSeeder extends Seeder
             'supplier.index', 'supplier.show', 'supplier.store', 'supplier.update',
             'purchase.index', 'purchase.show', 'purchase.store',
             'report.index', 'report.store', 'report.download',
+            'expense.index', 'expense.create', 'expense.update', 'expense.payment', 'expense.cancel', 'financial-report.index',
         ]);
 
         foreach ($organizations as $org) {
