@@ -12,13 +12,14 @@ return new class extends Migration {
             $table->uuid('organization_id')->index();
             $table->uuid('product_id')->index();
             $table->string('scope', 24);
+            $table->string('location_key', 90);
             $table->uuid('store_id')->nullable()->index();
             $table->uuid('inventory_id')->nullable()->index();
             $table->decimal('price', 12, 2)->nullable();
             $table->decimal('cost', 12, 2)->nullable();
             $table->uuid('updated_by')->nullable();
             $table->timestamps();
-            $table->unique(['organization_id','product_id','scope','store_id','inventory_id'], 'product_location_prices_unique');
+            $table->unique(['organization_id','product_id','location_key'], 'product_location_prices_unique');
         });
         Schema::create('wholesale_tiers', function (Blueprint $table) {
             $table->uuid('id')->primary();
@@ -37,10 +38,11 @@ return new class extends Migration {
             $table->string('type', 24);
             $table->decimal('value', 12, 2);
             $table->string('scope', 24)->default('global');
+            $table->string('location_key', 90);
             $table->uuid('store_id')->nullable()->index();
             $table->uuid('inventory_id')->nullable()->index();
             $table->timestamps();
-            $table->unique(['organization_id','wholesale_tier_id','product_id','scope','store_id','inventory_id'], 'wholesale_rule_unique');
+            $table->unique(['organization_id','wholesale_tier_id','product_id','location_key'], 'wholesale_rule_unique');
         });
         Schema::table('clients', function (Blueprint $table) {
             $table->uuid('wholesale_tier_id')->nullable()->index();

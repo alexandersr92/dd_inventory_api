@@ -81,11 +81,16 @@ class PriceManagementController extends Controller
         if (array_key_exists('cost',$data) && !Auth::user()->hasPermissionTo('product.cost.update')) abort(403,'No autorizado para modificar costos.');
         if (in_array($data['scope'],['store','store_inventory'])) Store::where('organization_id',$org)->findOrFail($data['store_id']??'');
         if (in_array($data['scope'],['inventory','store_inventory'])) Inventory::where('organization_id',$org)->findOrFail($data['inventory_id']??'');
+        if (!in_array($data['scope'],['store','store_inventory'],true)) $data['store_id']=null;
+        if (!in_array($data['scope'],['inventory','store_inventory'],true)) $data['inventory_id']=null;
         if ($data['scope']==='global') {
             $product->update(array_filter(['price'=>$data['price']??null,'cost'=>$data['cost']??null],fn($v)=>$v!==null));
             return response()->json(['data'=>['product_id'=>$product->id,'scope'=>'global','price'=>$product->price,'cost'=>$product->cost]]);
         }
-        $row=ProductLocationPrice::updateOrCreate(['organization_id'=>$org,'product_id'=>$product->id,'scope'=>$data['scope'],'store_id'=>$data['store_id']??null,'inventory_id'=>$data['inventory_id']??null],['price'=>$data['price']??null,'cost'=>$data['cost']??null,'updated_by'=>Auth::id()]);
+        $key=($data['store_id']??'-').'|'.($data['inventory_id']??'-');
+        $changes=['scope'=>$data['scope'],'store_id'=>$data['store_id']??null,'inventory_id'=>$data['inventory_id']??null,'updated_by'=>Auth::id()];
+        foreach (['price','cost'] as $field) if (array_key_exists($field,$data)) $changes[$field]=$data[$field];
+        $row=ProductLocationPrice::updateOrCreate(['organization_id'=>$org,'product_id'=>$product->id,'location_key'=>$key],$changes);
         return response()->json(['data'=>$row]);
     }
 

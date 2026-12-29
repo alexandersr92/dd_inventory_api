@@ -126,7 +126,7 @@ class PromotionController extends Controller
                 $item['price_source'] = data_get($item,'pricing_snapshot.price_source','manual');
                 $item['cost_source'] = data_get($item,'pricing_snapshot.cost_source','global');
                 $item['wholesale_tier_id'] = $item['wholesale_tier_id'] ?? null;
-                $item['wholesale_tier_name'] = $client?->wholesaleTier?->name;
+                $item['wholesale_tier_name'] = ($item['price_tier'] ?? 'retail') === 'wholesale' ? $client?->wholesaleTier?->name : null;
                 return $item;
             }, $pricedItems),
             'total' => round(array_sum(array_map(fn($item) => (float)($item['grand_total'] ?? 0), $pricedItems)), 2),

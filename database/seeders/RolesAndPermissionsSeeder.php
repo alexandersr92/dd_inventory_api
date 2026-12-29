@@ -138,6 +138,8 @@ class RolesAndPermissionsSeeder extends Seeder
             ['name' => 'product.store', 'display_name' => 'Crear Producto', 'guard_name' => 'web'],
             ['name' => 'product.update', 'display_name' => 'Editar Producto', 'guard_name' => 'web'],
             ['name' => 'product.delete', 'display_name' => 'Eliminar Producto', 'guard_name' => 'web'],
+            ['name' => 'product.cost.view', 'display_name' => 'Ver costos de productos', 'guard_name' => 'web'],
+            ['name' => 'product.cost.update', 'display_name' => 'Editar costos de productos', 'guard_name' => 'web'],
 
             // Inventarios
             ['name' => 'inventory.index', 'display_name' => 'Listar Inventarios', 'guard_name' => 'web'],
@@ -219,6 +221,7 @@ class RolesAndPermissionsSeeder extends Seeder
 
         $managerPermissions = array_merge($sellerPermissions, [
             'product.store', 'product.update',
+            'product.cost.view',
             'category.store', 'category.update',
             'brand.index', 'brand.show', 'brand.store', 'brand.update',
             'inventory.store', 'inventory.update',

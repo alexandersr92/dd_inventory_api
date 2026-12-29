@@ -9,5 +9,5 @@ class ProductLocationPrice extends Model
 {
     use Uuids;
 
-    protected $fillable = ['organization_id','product_id','scope','store_id','inventory_id','price','cost','updated_by'];
+    protected $fillable = ['organization_id','product_id','scope','location_key','store_id','inventory_id','price','cost','updated_by'];
 }

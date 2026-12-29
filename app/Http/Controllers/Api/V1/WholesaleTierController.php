@@ -77,10 +77,19 @@ class WholesaleTierController extends Controller
         if ($data['type']==='percentage' && (float)$data['value']>100) abort(422,'El porcentaje no puede superar 100.');
         if (in_array($data['scope'],['store','store_inventory'],true)) Store::where('organization_id',$org)->findOrFail($data['store_id']??'');
         if (in_array($data['scope'],['inventory','store_inventory'],true)) Inventory::where('organization_id',$org)->findOrFail($data['inventory_id']??'');
+        if (!in_array($data['scope'],['store','store_inventory'],true)) $data['store_id']=null;
+        if (!in_array($data['scope'],['inventory','store_inventory'],true)) $data['inventory_id']=null;
+        $key=($data['store_id']??'-').'|'.($data['inventory_id']??'-');
         $rule=WholesalePriceRule::updateOrCreate([
-            'organization_id'=>$org,'wholesale_tier_id'=>$tier->id,'product_id'=>$productId,'scope'=>$data['scope'],
-            'store_id'=>$data['store_id']??null,'inventory_id'=>$data['inventory_id']??null,
-        ],['type'=>$data['type'],'value'=>$data['value']]);
+            'organization_id'=>$org,'wholesale_tier_id'=>$tier->id,'product_id'=>$productId,'location_key'=>$key,
+        ],['scope'=>$data['scope'],'store_id'=>$data['store_id']??null,'inventory_id'=>$data['inventory_id']??null,'type'=>$data['type'],'value'=>$data['value']]);
         return response()->json(['data'=>$rule]);
+    }
+
+    public function rules(string $id)
+    {
+        $this->authorize('viewAny', Product::class);
+        $tier=WholesaleTier::where('organization_id',$this->org())->findOrFail($id);
+        return response()->json(['data'=>$tier->rules()->with('product:id,name,sku,barcode')->get()]);
     }
 }

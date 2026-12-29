@@ -60,6 +60,8 @@ class ProductPricingService
                 if (!$inventory || ($storeId && !$inventory->stores()->whereKey($storeId)->exists() && $inventory->store_id !== $storeId)) {
                     throw ValidationException::withMessages(['inventory_id'=>'El almacén no pertenece a esta tienda u organización.']);
                 }
+                $allowed=auth()->user()?->allowedStoreIds();
+                if ($allowed !== null && !$storeId && !in_array($inventory->store_id,$allowed,true) && !$inventory->stores()->whereIn('stores.id',$allowed)->exists()) abort(403,'No autorizado para este almacén.');
             }
             $scopeRows = [];
             if ($storeId && $inventoryId) $scopeRows[]=['store_inventory',$storeId,$inventoryId];

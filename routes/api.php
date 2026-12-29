@@ -126,6 +126,7 @@ Route::prefix('v1')->group(function () {
             Route::get('prices', [\App\Http\Controllers\Api\V1\PriceManagementController::class, 'index']);
             Route::put('prices/{product}/location', [\App\Http\Controllers\Api\V1\PriceManagementController::class, 'updateLocation']);
             Route::apiResource('wholesale-tiers', \App\Http\Controllers\Api\V1\WholesaleTierController::class)->except(['show']);
+            Route::get('wholesale-tiers/{tier}/rules', [\App\Http\Controllers\Api\V1\WholesaleTierController::class, 'rules']);
             Route::put('wholesale-tiers/{tier}/rules/{product}', [\App\Http\Controllers\Api\V1\WholesaleTierController::class, 'saveRule']);
             Route::patch('clients/{client}/wholesale-tier', [\App\Http\Controllers\Api\V1\WholesaleTierController::class, 'assign']);
             Route::apiResource('promotions', \App\Http\Controllers\Api\V1\PromotionController::class)->except(['create', 'edit']);
