@@ -152,6 +152,19 @@ Route::prefix('v1')->group(function () {
 
         // Module: inventories
         Route::middleware('module:inventories')->group(function () {
+            // Physical inventory verification, isolated from inventory mutations.
+            Route::get('inventory-audits/available', [\App\Http\Controllers\Api\V1\InventoryAuditController::class,'available']);
+            Route::post('inventory-audits/admin/authorize', [\App\Http\Controllers\Api\V1\InventoryAuditController::class,'authorizeAdmin'])->middleware('throttle:5,1');
+            Route::post('inventory-audits/seller/authorize', [\App\Http\Controllers\Api\V1\InventoryAuditController::class,'authorizeSeller'])->middleware('throttle:10,1');
+            Route::get('inventory-audits/seller/session', [\App\Http\Controllers\Api\V1\InventoryAuditController::class,'sellerCurrent']);
+            Route::get('inventory-audits/seller/search', [\App\Http\Controllers\Api\V1\InventoryAuditController::class,'search']);
+            Route::post('inventory-audits/seller/records', [\App\Http\Controllers\Api\V1\InventoryAuditController::class,'record']);
+            Route::post('inventory-audits/seller/finish', [\App\Http\Controllers\Api\V1\InventoryAuditController::class,'finish']);
+            Route::get('inventory-audits/admin/sessions', [\App\Http\Controllers\Api\V1\InventoryAuditController::class,'index']);
+            Route::post('inventory-audits/admin/sessions', [\App\Http\Controllers\Api\V1\InventoryAuditController::class,'create']);
+            Route::get('inventory-audits/admin/sessions/{id}', [\App\Http\Controllers\Api\V1\InventoryAuditController::class,'show']);
+            Route::post('inventory-audits/admin/sessions/{id}/apply', [\App\Http\Controllers\Api\V1\InventoryAuditController::class,'apply']);
+            Route::post('inventory-audits/admin/sessions/{id}/cancel', [\App\Http\Controllers\Api\V1\InventoryAuditController::class,'cancel']);
             Route::apiResource('inventories', InventoryController::class);
             Route::get('inventories/{inventory}/products', [InventoryController::class, 'showProducts']);
             Route::post('inventories/{inventory}/addProducts', [InventoryController::class, 'addProducts']);
