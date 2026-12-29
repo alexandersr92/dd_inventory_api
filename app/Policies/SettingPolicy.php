@@ -19,7 +19,8 @@ class SettingPolicy
             'seller_session_mode',
             'allow_free_invoice_items',
             'allow_proformas',
-            'allow_invoice_drafts'
+            'allow_invoice_drafts',
+            'enable_advanced_pricing'
         ];
         if (in_array($key, $publicKeys)) {
             return true;

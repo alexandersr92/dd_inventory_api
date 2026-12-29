@@ -23,6 +23,7 @@ class LocationWholesalePricingTest extends TestCase
     {
         $org=Organization::factory()->create(['status'=>'active','is_lifetime'=>true]);
         TenantManager::setTenant($org);
+        \App\Models\Setting::create(['organization_id'=>$org->id,'type'=>'global','key'=>'enable_advanced_pricing','value'=>'true','options'=>[]]);
         $store=Store::factory()->create(['organization_id'=>$org->id]);
         $inventory=Inventory::factory()->create(['organization_id'=>$org->id,'store_id'=>$store->id]);
         $product=Product::factory()->create(['organization_id'=>$org->id,'price'=>100,'cost'=>60]);
@@ -40,6 +41,7 @@ class LocationWholesalePricingTest extends TestCase
     {
         $org=Organization::factory()->create(['status'=>'active','is_lifetime'=>true]);
         TenantManager::setTenant($org);
+        \App\Models\Setting::create(['organization_id'=>$org->id,'type'=>'global','key'=>'enable_advanced_pricing','value'=>'true','options'=>[]]);
         $product=Product::factory()->create(['organization_id'=>$org->id,'price'=>200,'cost'=>100]);
         $tier=WholesaleTier::create(['organization_id'=>$org->id,'name'=>'A','code'=>'A','is_active'=>true]);
         $client=Client::factory()->create(['organization_id'=>$org->id,'wholesale_tier_id'=>$tier->id]);
@@ -61,6 +63,7 @@ class LocationWholesalePricingTest extends TestCase
         $org->update(['owner_id'=>$owner->id]);
         $this->setupTenantUser($owner,$org);
         TenantManager::setTenant($org);
+        \App\Models\Setting::create(['organization_id'=>$org->id,'type'=>'global','key'=>'enable_advanced_pricing','value'=>'true','options'=>[]]);
         $this->actingAs($owner,'sanctum');
         $product=Product::factory()->create(['organization_id'=>$org->id,'price'=>100,'wholesale_price'=>80]);
         $this->getJson('/api/v1/prices?search='.$product->sku)->assertOk()->assertJsonPath('data.0.wholesale_price','80.00');

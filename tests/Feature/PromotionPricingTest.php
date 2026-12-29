@@ -20,10 +20,34 @@ class PromotionPricingTest extends TestCase
 {
     use RefreshDatabase;
 
+    public function test_advanced_pricing_is_opt_in_and_legacy_price_is_preserved(): void
+    {
+        $org=Organization::factory()->create(['status'=>'active','is_lifetime'=>true]);
+        TenantManager::setTenant($org);
+        $client=Client::factory()->create(['organization_id'=>$org->id]);
+        $product=Product::factory()->create(['organization_id'=>$org->id,'price'=>485,'wholesale_price'=>300]);
+        Promotion::create(['organization_id'=>$org->id,'name'=>'Oferta','type'=>'percentage','is_active'=>true,'priority'=>1,'value'=>10,'buy_product_id'=>$product->id]);
+        $service=app(ProductPricingService::class);
+        $item=['product_id'=>$product->id,'quantity'=>2,'price'=>550,'manual_price'=>false,'price_tier'=>'wholesale'];
+        $this->assertFalse(ProductPricingService::enabled($org->id));
+        $line=$service->apply([$item],$org->id,$client->id)[0];
+        $this->assertSame(550.0,$line['price']);
+        $this->assertSame('retail',$line['price_tier']);
+        $this->assertSame(0.0,$line['discount']);
+        $this->assertNull($line['promotion_id']);
+        $setting=\App\Models\Setting::create(['organization_id'=>$org->id,'type'=>'global','key'=>'enable_advanced_pricing','value'=>'false','options'=>[]]);
+        $this->assertFalse(ProductPricingService::enabled($org->id));
+        $setting->update(['value'=>'true']);
+        $this->assertTrue(ProductPricingService::enabled($org->id));
+        $this->assertSame(300.0,$service->apply([$item],$org->id,$client->id)[0]['price']);
+        $item['price_tier']='retail';$item['price']=485;
+        $this->assertEquals(97,$service->apply([$item],$org->id,$client->id)[0]['discount']);
+    }
     public function test_wholesale_price_is_only_used_for_a_registered_client_and_is_explicit(): void
     {
         $org = Organization::factory()->create(['status' => 'active', 'is_lifetime' => true]);
         TenantManager::setTenant($org);
+        \App\Models\Setting::create(['organization_id'=>$org->id,'type'=>'global','key'=>'enable_advanced_pricing','value'=>'true','options'=>[]]);
         $client = Client::factory()->create(['organization_id' => $org->id]);
         $product = Product::factory()->create(['organization_id' => $org->id, 'price' => 100, 'wholesale_price' => 80]);
         $service = app(ProductPricingService::class);
@@ -41,6 +65,7 @@ class PromotionPricingTest extends TestCase
     {
         $org = Organization::factory()->create(['status' => 'active', 'is_lifetime' => true]);
         TenantManager::setTenant($org);
+        \App\Models\Setting::create(['organization_id'=>$org->id,'type'=>'global','key'=>'enable_advanced_pricing','value'=>'true','options'=>[]]);
         $product = Product::factory()->create(['organization_id' => $org->id, 'price' => 100]);
         Promotion::create(['organization_id' => $org->id, 'name' => '10% off', 'type' => 'percentage', 'is_active' => true, 'priority' => 1, 'value' => 10, 'buy_product_id' => $product->id]);
 
@@ -55,6 +80,7 @@ class PromotionPricingTest extends TestCase
     {
         $org = Organization::factory()->create(['status' => 'active', 'is_lifetime' => true]);
         TenantManager::setTenant($org);
+        \App\Models\Setting::create(['organization_id'=>$org->id,'type'=>'global','key'=>'enable_advanced_pricing','value'=>'true','options'=>[]]);
         $buy = Product::factory()->create(['organization_id' => $org->id, 'price' => 100]);
         $gift = Product::factory()->create(['organization_id' => $org->id, 'price' => 50]);
         Promotion::create(['organization_id' => $org->id, 'name' => 'Compra 2 y recibe 1', 'type' => 'buy_x_get_y', 'is_active' => true, 'priority' => 1, 'buy_product_id' => $buy->id, 'buy_quantity' => 2, 'reward_product_id' => $gift->id, 'reward_quantity' => 1]);
@@ -73,6 +99,7 @@ class PromotionPricingTest extends TestCase
     {
         $org = Organization::factory()->create(['status' => 'active', 'is_lifetime' => true]);
         TenantManager::setTenant($org);
+        \App\Models\Setting::create(['organization_id'=>$org->id,'type'=>'global','key'=>'enable_advanced_pricing','value'=>'true','options'=>[]]);
         $user = User::factory()->create(['organization_id' => $org->id]);
         $this->setupTenantUser($user, $org);
         $store = Store::factory()->create(['organization_id' => $org->id, 'invoice_number' => 100]);
@@ -99,6 +126,7 @@ class PromotionPricingTest extends TestCase
     {
         $org = Organization::factory()->create(['status' => 'active', 'is_lifetime' => true]);
         TenantManager::setTenant($org);
+        \App\Models\Setting::create(['organization_id'=>$org->id,'type'=>'global','key'=>'enable_advanced_pricing','value'=>'true','options'=>[]]);
         $user = User::factory()->create(['organization_id' => $org->id]);
         $this->setupTenantUser($user, $org);
         $store = Store::factory()->create(['organization_id' => $org->id, 'invoice_number' => 100]);
@@ -137,6 +165,7 @@ class PromotionPricingTest extends TestCase
     {
         $org=Organization::factory()->create(['status'=>'active','is_lifetime'=>true]);
         TenantManager::setTenant($org);
+        \App\Models\Setting::create(['organization_id'=>$org->id,'type'=>'global','key'=>'enable_advanced_pricing','value'=>'true','options'=>[]]);
         $product=Product::factory()->create(['organization_id'=>$org->id,'price'=>485,'wholesale_price'=>400]);
         $client=Client::factory()->create(['organization_id'=>$org->id]);
         $base=['product_id'=>$product->id,'quantity'=>2,'price'=>550];
