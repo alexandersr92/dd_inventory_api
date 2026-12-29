@@ -24,6 +24,7 @@ class InventoryInvoiceCollection extends ResourceCollection
                 'quantity' => $inventoryDetail->quantity,
                 'status' => $inventoryDetail->status,
                 'price' => $inventoryDetail->price,
+                'wholesale_price' => $inventoryDetail->product->wholesale_price,
                 'barcode' => $inventoryDetail->product->barcode,
                 'sku' => $inventoryDetail->product->sku,
               

@@ -24,6 +24,7 @@ class Product extends Model
         'description',
         'cost',
         'price',
+        'wholesale_price',
         'min_stock',
         'status',
         'organization_id',
@@ -75,5 +76,10 @@ class Product extends Model
     public function purchaseDetails()
     {
         return $this->hasMany(PurchaseDetail::class);
+    }
+
+    public function promotions()
+    {
+        return $this->hasMany(Promotion::class, 'buy_product_id');
     }
 }

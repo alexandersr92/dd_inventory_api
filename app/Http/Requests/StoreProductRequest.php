@@ -30,6 +30,7 @@ class StoreProductRequest extends FormRequest
             'image' => 'image|mimes:jpeg,png,jpg,webp,gif|max:2048',
             'cost' => ['required', 'numeric'],
             'price' => ['required', 'numeric'],
+            'wholesale_price' => ['nullable', 'numeric', 'min:0'],
             'min_stock' => ['numeric'],
             'unit_of_measure' => ['required', 'string', 'max:255'],
             'inventory_id' => ['uuid', 'exists:inventories,id'],
