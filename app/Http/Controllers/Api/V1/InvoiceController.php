@@ -832,6 +832,13 @@ class InvoiceController extends Controller
     {
         $this->authorize('create', Invoice::class);
 
+        // Scope both invoices before the old sale can be canceled or its stock restored.
+        $allowedStores = Auth::user()->allowedStoreIds();
+        if ($allowedStores !== null && (!in_array($invoice->store_id, $allowedStores, true)
+            || !in_array($request->store_id, $allowedStores, true))) {
+            return response()->json(['message' => 'No autorizado para esta tienda.'], 403);
+        }
+
         if ($invoice->invoice_status === 'canceled') {
             return response()->json(['message' => 'La factura original ya está anulada.'], 400);
         }
