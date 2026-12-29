@@ -170,6 +170,10 @@ Route::prefix('v1')->group(function () {
 
         // Expense Categories
         Route::apiResource('expense-categories', \App\Http\Controllers\Api\V1\ExpenseCategoryController::class)->except(['show']);
+        Route::apiResource('expenses', \App\Http\Controllers\Api\V1\OperatingExpenseController::class)->except(['create','edit']);
+        Route::post('expenses/{expense}/payments', [\App\Http\Controllers\Api\V1\OperatingExpenseController::class, 'payment']);
+        Route::post('expenses/{expense}/cancel', [\App\Http\Controllers\Api\V1\OperatingExpenseController::class, 'cancel']);
+        Route::get('financial-reports', [\App\Http\Controllers\Api\V1\OperatingExpenseController::class, 'report']);
 
         // Planes y uso (sin módulo: disponible para toda organización autenticada)
         Route::get('plans', [\App\Http\Controllers\Api\V1\PlanController::class, 'index']);

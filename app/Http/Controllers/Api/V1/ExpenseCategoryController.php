@@ -28,6 +28,7 @@ class ExpenseCategoryController extends Controller
     {
         $request->validate([
             'name' => 'required|string|max:255',
+            'is_active' => 'sometimes|boolean',
         ]);
 
         $orgId = Auth::user()->organization_id;
@@ -58,6 +59,7 @@ class ExpenseCategoryController extends Controller
     {
         $request->validate([
             'name' => 'required|string|max:255',
+            'is_active' => 'sometimes|boolean',
         ]);
 
         $orgId = Auth::user()->organization_id;
@@ -77,6 +79,7 @@ class ExpenseCategoryController extends Controller
 
         $category->update([
             'name' => $request->name,
+            'is_active' => $request->boolean('is_active', true),
         ]);
 
         return response()->json($category);
@@ -90,9 +93,11 @@ class ExpenseCategoryController extends Controller
         $orgId = Auth::user()->organization_id;
         $category = ExpenseCategory::where('organization_id', $orgId)->findOrFail($id);
 
-        // Optional: check if in use
-        // if ($category->cashTransactions()->exists()) { ... }
-
+        // Keep historical expense and cash-report references intact.
+        if ($category->cashTransactions()->exists() || \App\Models\OperatingExpense::where('category_id', $category->id)->exists()) {
+            $category->update(['is_active' => false]);
+            return response()->json(['message' => 'La categoría tiene movimientos históricos y fue desactivada.', 'category' => $category]);
+        }
         $category->delete();
 
         return response()->json(['message' => 'Categoría eliminada con éxito.']);

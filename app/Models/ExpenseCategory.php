@@ -14,8 +14,14 @@ class ExpenseCategory extends Model
     use Uuids;
     use Multitenantable;
 
+    public function cashTransactions()
+    {
+        return $this->hasMany(CashTransaction::class);
+    }
+
     protected $fillable = [
         'name',
         'organization_id',
+        'is_active',
     ];
 }
