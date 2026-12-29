@@ -113,6 +113,7 @@ class PromotionController extends Controller
             'items.*.price_tier' => ['nullable', Rule::in(['retail', 'wholesale'])],
             'items.*.inventory_id' => ['nullable', 'uuid'],
             'items.*.price' => ['nullable', 'numeric', 'min:0'],
+            'items.*.manual_price' => ['sometimes', 'boolean'],
             'items.*.discount' => ['nullable', 'numeric', 'min:0'],
             'items.*.tax' => ['nullable', 'numeric', 'min:0'],
         ]);

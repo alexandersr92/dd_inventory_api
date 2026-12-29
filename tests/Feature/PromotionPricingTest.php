@@ -94,4 +94,60 @@ class PromotionPricingTest extends TestCase
         $this->assertEquals(10, $buyStock->fresh()->quantity);
         $this->assertEquals(10, $giftStock->fresh()->quantity);
     }
+
+    public function test_manual_price_is_used_by_quote_and_invoice_without_changing_catalog(): void
+    {
+        $org = Organization::factory()->create(['status' => 'active', 'is_lifetime' => true]);
+        TenantManager::setTenant($org);
+        $user = User::factory()->create(['organization_id' => $org->id]);
+        $this->setupTenantUser($user, $org);
+        $store = Store::factory()->create(['organization_id' => $org->id, 'invoice_number' => 100]);
+        $user->stores()->attach($store->id);
+        Sanctum::actingAs($user);
+        $inventory = Inventory::factory()->create(['organization_id' => $org->id, 'store_id' => $store->id]);
+        $product = Product::factory()->create(['organization_id' => $org->id, 'price' => 485, 'cost' => 200, 'wholesale_price'=>400]);
+        $stock = InventoryDetail::factory()->create(['inventory_id' => $inventory->id, 'product_id' => $product->id, 'quantity' => 10, 'price' => 485]);
+        $line = ['product_id'=>$product->id,'inventory_id'=>$inventory->id,'quantity'=>1,'price'=>550,'price_tier'=>'retail'];
+        $quote = ['store_id'=>$store->id,'items'=>[$line]];
+        // The already deployed POS does not yet send manual_price.
+        $this->postJson('/api/v1/invoices/quote',$quote)->assertOk()->assertJsonPath('data.total',550)->assertJsonPath('data.items.0.price_source','manual');
+        $payload=['store_id'=>$store->id,'inventory_id'=>$inventory->id,'invoice_date'=>now()->toDateString(),'client_name'=>'Consumidor Final','total'=>1,'discount'=>0,'tax'=>0,'grand_total'=>550,'pricing_expected_total'=>550,'payment_method'=>'CASH','payment_date'=>now()->toDateString(),'products'=>[$line]];
+        $issued=$this->postJson('/api/v1/invoices',$payload)->assertCreated();
+        $this->assertEquals(550,(float)$issued->json('data.grand_total'));
+        $this->assertEquals(550,(float)$issued->json('data.invoice_details.0.price'));
+        $issued->assertJsonPath('data.invoice_details.0.pricing_snapshot.price_source','manual');
+        $this->assertEquals(485,(float)$product->fresh()->price);
+        $this->assertEquals(485,(float)$stock->fresh()->price);
+        $this->assertEquals(9,(float)$stock->fresh()->quantity);
+
+        // New POS clients explicitly request location pricing when untouched;
+        // a manual line takes precedence over automatic discounts.
+        Promotion::create(['organization_id'=>$org->id,'name'=>'10%','type'=>'percentage','is_active'=>true,'priority'=>1,'value'=>10,'buy_product_id'=>$product->id]);
+        $line['manual_price']=false;
+        $this->postJson('/api/v1/invoices/quote',['store_id'=>$store->id,'items'=>[$line]])->assertOk()->assertJsonPath('data.total',436.5)->assertJsonPath('data.items.0.price_source','legacy_inventory');
+        $line['manual_price']=true;
+        $this->postJson('/api/v1/invoices/quote',['store_id'=>$store->id,'items'=>[$line]])->assertOk()->assertJsonPath('data.total',550)->assertJsonPath('data.items.0.promotion_id',null);
+        $line['price']=0;
+        $this->postJson('/api/v1/invoices/quote',['store_id'=>$store->id,'items'=>[$line]])->assertOk()->assertJsonPath('data.total',0);
+        $line['price']=-1;
+        $this->postJson('/api/v1/invoices/quote',['store_id'=>$store->id,'items'=>[$line]])->assertUnprocessable();
+    }
+
+    public function test_manual_snapshot_reuses_price_but_nonmanual_location_and_wholesale_remain_authoritative(): void
+    {
+        $org=Organization::factory()->create(['status'=>'active','is_lifetime'=>true]);
+        TenantManager::setTenant($org);
+        $product=Product::factory()->create(['organization_id'=>$org->id,'price'=>485,'wholesale_price'=>400]);
+        $client=Client::factory()->create(['organization_id'=>$org->id]);
+        $base=['product_id'=>$product->id,'quantity'=>2,'price'=>550];
+        $service=app(ProductPricingService::class);
+        $manual=$service->apply([$base+['manual_price'=>true]],$org->id,null)[0];
+        $this->assertSame(1100.0,$manual['grand_total']);
+        unset($manual['manual_price']);
+        $product->update(['price'=>600]);
+        $this->assertSame(550.0,$service->apply([$manual],$org->id,null)[0]['price']);
+        $this->assertSame(600.0,$service->apply([$base+['manual_price'=>false]],$org->id,null)[0]['price']);
+        $this->assertSame(400.0,$service->apply([$base+['price_tier'=>'wholesale','manual_price'=>false]],$org->id,$client->id)[0]['price']);
+        $this->assertSame(600.0,$service->apply([$base+['price_tier'=>'wholesale','manual_price'=>false]],$org->id,null)[0]['price']);
+    }
 }

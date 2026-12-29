@@ -506,4 +506,26 @@ class InvoiceDraftTest extends TestCase
 
         return $user;
     }
+
+    public function test_manual_price_survives_draft_save_and_conversion_after_catalog_change(): void
+    {
+        $this->inventoryDetail->update(['price'=>485]);
+        $this->product->update(['price'=>485]);
+        $draft=$this->postJson('/api/v1/invoices/drafts',[
+            'store_id'=>$this->store->id,'client_id'=>$this->client->id,'client_name'=>$this->client->name,
+            'invoice_date'=>now()->toDateString(),'payment_method'=>'CASH','grand_total'=>550,
+            'products'=>[['product_id'=>$this->product->id,'inventory_id'=>$this->inventory->id,'quantity'=>1,'price'=>550,'manual_price'=>true,'discount'=>0,'tax'=>0,'grand_total'=>550]]
+        ])->assertCreated();
+        $id=$draft->json('data.id');
+        $this->assertEquals(550,(float)$draft->json('data.invoice_details.0.price'));
+        $draft->assertJsonPath('data.invoice_details.0.pricing_snapshot.price_source','manual');
+        $this->assertEquals(50,(float)$this->inventoryDetail->fresh()->quantity);
+        $this->inventoryDetail->update(['price'=>600]);
+        $this->product->update(['price'=>600]);
+        $this->postJson("/api/v1/invoices/drafts/{$id}/convert",['payment_method'=>'CASH'])->assertOk();
+        $invoice=Invoice::findOrFail($id);
+        $this->assertEquals(550,(float)$invoice->grand_total);
+        $this->assertEquals(550,(float)$invoice->invoiceDetails()->firstOrFail()->price);
+        $this->assertEquals(49,(float)$this->inventoryDetail->fresh()->quantity);
+    }
 }

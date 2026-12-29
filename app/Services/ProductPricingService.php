@@ -98,17 +98,38 @@ class ProductPricingService
                 $rule=$ruleQ->orderByRaw("CASE scope WHEN 'store_inventory' THEN 0 WHEN 'store' THEN 1 WHEN 'inventory' THEN 2 ELSE 3 END")->first();
             }
             $tier = $tierRequested && $client && ($rule || (!$tierId && $product->wholesale_price !== null)) ? 'wholesale' : 'retail';
-            // Keep the existing POS retail/inventory price for regular sales. Only
-            // replace it with a server-stored value when the explicit wholesale tier is
-            // selected by a registered client.
-            $unitPrice = (float) ($tier === 'wholesale'
+            // A seller authorized to issue an invoice could already edit its retail
+            // price. Preserve that behavior for existing POS clients while allowing
+            // upgraded clients to explicitly request the server's location price.
+            $hasManualFlag = array_key_exists('manual_price', $item);
+            if ($hasManualFlag && !in_array($item['manual_price'], [true, false, 0, 1, '0', '1'], true)) {
+                throw ValidationException::withMessages(['manual_price' => 'El indicador de precio manual no es válido.']);
+            }
+            $submittedPrice = $item['price'] ?? null;
+            $storedSource = data_get($item, 'pricing_snapshot.price_source');
+            $explicitManual = $hasManualFlag
+                ? in_array($item['manual_price'], [true, 1, '1'], true)
+                : $storedSource === 'manual';
+            $legacyRetail = !$hasManualFlag && $storedSource === null && !$tierRequested && $submittedPrice !== null;
+            if (($explicitManual || $legacyRetail) && (!is_numeric($submittedPrice) || !is_finite((float) $submittedPrice) || (float) $submittedPrice < 0)) {
+                throw ValidationException::withMessages(['price' => 'El precio manual debe ser un monto no negativo.']);
+            }
+            $manualPrice = $explicitManual || ($legacyRetail && abs((float) $submittedPrice - $retailPrice) >= 0.005);
+            if ($manualPrice) {
+                // Explicit price edits are per-line retail overrides, not changes
+                // to catalog prices or to a customer's wholesale entitlement.
+                $tier = 'retail';
+                $priceSource = 'manual';
+            }
+
+            $unitPrice = (float) ($manualPrice ? round((float) $submittedPrice, 2) : ($tier === 'wholesale'
                 ? ($rule ? match($rule->type) {
                     'fixed_price'=>(float)$rule->value,
                     'percentage'=>round($retailPrice*(1-(float)$rule->value/100),2),
                     'fixed_amount'=>max(0,round($retailPrice-(float)$rule->value,2)),
                     default=>$retailPrice,
                 } : $product->wholesale_price)
-                : $retailPrice);
+                : $retailPrice));
             $baseTotal = round($unitPrice * $qty, 2);
             $quotedPromotionDiscount = (float) data_get($item, 'pricing_snapshot.promotion_discount', 0);
             $manualDiscount = max(0, (float) ($item['discount'] ?? 0) - $quotedPromotionDiscount);
@@ -123,7 +144,7 @@ class ProductPricingService
                     && $qty >= (float) $candidate->buy_quantity;
             });
             // A manually discounted line is not also eligible for an automatic rule.
-            if ($manualDiscount > 0 || $tier === 'wholesale') $promo = null;
+            if ($manualPrice || $manualDiscount > 0 || $tier === 'wholesale') $promo = null;
 
             $discount = 0.0;
             $giftItem = null;
