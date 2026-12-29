@@ -84,6 +84,35 @@ class ProformasAndDraftsSettingsTest extends TestCase
         ]);
     }
 
+    public function test_default_advanced_pricing_off_supports_legacy_checkout_and_admin_opt_in(): void
+    {
+        $this->product->update(['price'=>485,'wholesale_price'=>300]);
+        $this->inventoryDetail->update(['price'=>485]);
+        $this->client->update(['wholesaler'=>true]);
+        \App\Models\Promotion::create(['organization_id'=>$this->organization->id,'name'=>'Oferta','type'=>'percentage','is_active'=>true,'priority'=>1,'value'=>10,'buy_product_id'=>$this->product->id]);
+        Sanctum::actingAs($this->cashierUser);
+        $this->getJson('/api/v1/settings?key=enable_advanced_pricing&type=global')->assertOk()->assertJsonCount(0,'data');
+        $setting=['type'=>'global','entity_id'=>null,'key'=>'enable_advanced_pricing','value'=>'true','options'=>'[]'];
+        $this->postJson('/api/v1/settings',$setting)->assertForbidden();
+        Sanctum::actingAs($this->adminUser);
+        $line=['product_id'=>$this->product->id,'inventory_id'=>$this->inventory->id,'quantity'=>2,'price'=>550,'manual_price'=>false,'price_tier'=>'wholesale'];
+        $invoice=['store_id'=>$this->store->id,'inventory_id'=>$this->inventory->id,'invoice_date'=>now()->toDateString(),'client_id'=>$this->client->id,'client_name'=>$this->client->name,'total'=>2,'discount'=>0,'tax'=>0,'grand_total'=>1100,'payment_method'=>'CASH','payment_date'=>now()->toDateString(),'products'=>[$line]];
+        $r=$this->postJson('/api/v1/invoices',$invoice)->assertCreated();
+        $this->assertEquals(1100,(float)$r->json('data.grand_total'));
+        $this->assertEquals(550,(float)$r->json('data.invoice_details.0.price'));
+        $r->assertJsonPath('data.invoice_details.0.price_tier','retail')->assertJsonPath('data.invoice_details.0.promotion_id',null);
+        $this->assertEquals(18,$this->inventoryDetail->fresh()->quantity);
+        $this->assertEquals(485,(float)$this->product->fresh()->price);
+        $this->postJson('/api/v1/settings',array_merge($setting,['value'=>'invalid']))->assertUnprocessable();
+        $id=$this->postJson('/api/v1/settings',$setting)->assertCreated()->json('setting.id');
+        $this->postJson('/api/v1/invoices/quote',['store_id'=>$this->store->id,'client_id'=>$this->client->id,'items'=>[$line]])->assertOk()->assertJsonPath('data.total',600);
+        $this->putJson('/api/v1/settings/'.$id,['value'=>'false','options'=>'[]'])->assertOk();
+        $this->postJson('/api/v1/invoices/quote',['store_id'=>$this->store->id,'client_id'=>$this->client->id,'items'=>[$line]])->assertOk()->assertJsonPath('data.total',1100);
+        Sanctum::actingAs($this->cashierUser);
+        $this->getJson('/api/v1/settings?key=enable_advanced_pricing&type=global')->assertOk()->assertJsonPath('data.0.value','false');
+        $this->putJson('/api/v1/settings/'.$id,['value'=>'true','options'=>'[]'])->assertForbidden();
+    }
+
     public function test_cashier_can_query_settings_without_admin_permissions(): void
     {
         Setting::create([

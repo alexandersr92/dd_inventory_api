@@ -32,7 +32,7 @@ class UpdateSettingRequest extends FormRequest
             $rules['value'] = 'required|string|in:AFTER_EACH_SALE,PERSISTENT';
         }
 
-        if (in_array($key, ['allow_proformas', 'allow_invoice_drafts'], true)) {
+        if (in_array($key, ['allow_proformas', 'allow_invoice_drafts', 'enable_advanced_pricing'], true)) {
             $rules['value'] = 'required|string|in:true,false';
         }
 

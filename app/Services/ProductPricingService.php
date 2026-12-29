@@ -9,6 +9,7 @@ use App\Models\Inventory;
 use App\Models\InventoryDetail;
 use App\Models\ProductLocationPrice;
 use App\Models\WholesalePriceRule;
+use App\Models\Setting;
 use Carbon\CarbonImmutable;
 use Illuminate\Validation\ValidationException;
 
@@ -16,8 +17,16 @@ use Illuminate\Validation\ValidationException;
  * but callers must still verify the snapshot at the point an invoice is issued. */
 class ProductPricingService
 {
+    public static function enabled(string $organizationId): bool
+    {
+        return Setting::where('organization_id', $organizationId)
+            ->where('type', 'global')->where('key', 'enable_advanced_pricing')
+            ->orderByDesc('updated_at')->value('value') === 'true';
+    }
+
     public function apply(array $items, string $organizationId, ?string $clientId, ?string $invoiceDate = null, ?string $defaultInventoryId = null, ?string $storeId = null): array
     {
+        $advanced = self::enabled($organizationId);
         $client = $clientId ? Client::where('organization_id', $organizationId)->find($clientId) : null;
         if ($clientId && !$client) throw ValidationException::withMessages(['client_id' => 'El cliente no pertenece a esta organización.']);
         if ($storeId) {
@@ -83,7 +92,7 @@ class ProductPricingService
             }
             if ($retailPrice === null) $retailPrice=(float)$product->price;
             if ($cost === null) $cost=(float)$product->cost;
-            $tierRequested = ($item['price_tier'] ?? 'retail') === 'wholesale';
+            $tierRequested = $advanced && ($item['price_tier'] ?? 'retail') === 'wholesale';
             $tierId=$client?->wholesale_tier_id;
             $activeTier=$tierId ? \App\Models\WholesaleTier::where('organization_id',$organizationId)->where('is_active',true)->find($tierId) : null;
             $rule=null;
@@ -110,7 +119,7 @@ class ProductPricingService
             $explicitManual = $hasManualFlag
                 ? in_array($item['manual_price'], [true, 1, '1'], true)
                 : $storedSource === 'manual';
-            $legacyRetail = !$hasManualFlag && $storedSource === null && !$tierRequested && $submittedPrice !== null;
+            $legacyRetail = $submittedPrice !== null && (!$advanced || (!$hasManualFlag && $storedSource === null && !$tierRequested));
             if (($explicitManual || $legacyRetail) && (!is_numeric($submittedPrice) || !is_finite((float) $submittedPrice) || (float) $submittedPrice < 0)) {
                 throw ValidationException::withMessages(['price' => 'El precio manual debe ser un monto no negativo.']);
             }
@@ -133,11 +142,11 @@ class ProductPricingService
             $baseTotal = round($unitPrice * $qty, 2);
             $quotedPromotionDiscount = (float) data_get($item, 'pricing_snapshot.promotion_discount', 0);
             $manualDiscount = max(0, (float) ($item['discount'] ?? 0) - $quotedPromotionDiscount);
-            $eligiblePromotions = Promotion::where('organization_id', $organizationId)->where('is_active', true)
+            $eligiblePromotions = $advanced ? Promotion::where('organization_id', $organizationId)->where('is_active', true)
                 ->where('buy_product_id', $product->id)
                 ->where(fn($q) => $q->whereNull('starts_at')->orWhere('starts_at', '<=', $date->utc()))
                 ->where(fn($q) => $q->whereNull('ends_at')->orWhere('ends_at', '>=', $date->utc()))
-                ->orderBy('priority')->orderBy('id')->get();
+                ->orderBy('priority')->orderBy('id')->get() : collect();
             $promo = $eligiblePromotions->first(function (Promotion $candidate) use ($qty) {
                 if (in_array($candidate->type, ['percentage', 'fixed_amount'], true)) return true;
                 return (float) $candidate->buy_quantity > 0 && (float) $candidate->reward_quantity > 0
