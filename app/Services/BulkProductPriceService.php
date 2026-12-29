@@ -74,10 +74,16 @@ class BulkProductPriceService
                     $product->forceFill([$field => $after])->save();
                     if (!empty($data['overwrite_local'])) {
                         ProductLocationPrice::where('organization_id', $org)->where('product_id', $product->id)->update([$field => $after, 'updated_by' => Auth::id()]);
+                        // Older installations store a location-specific retail price in
+                        // inventory_details. Only replace it after explicit confirmation.
+                        if ($field === 'price') {
+                            DB::table('inventory_details')->where('product_id', $product->id)->whereNotNull('price')->update(['price' => $after]);
+                        }
                     }
                 } else {
                     $key = ['organization_id' => $org, 'product_id' => $product->id, 'scope' => $scope,
-                        'store_id' => $data['store_id'] ?? null, 'inventory_id' => $data['inventory_id'] ?? null];
+                        'store_id' => $data['store_id'] ?? null, 'inventory_id' => $data['inventory_id'] ?? null,
+                        'location_key' => ($data['store_id'] ?? '-').'|'.($data['inventory_id'] ?? '-')];
                     $record = ProductLocationPrice::where($key)->lockForUpdate()->first();
                     if ($data['operation'] === 'inherit') {
                         if ($record) {
@@ -85,8 +91,8 @@ class BulkProductPriceService
                             if ($record->price === null && $record->cost === null) $record->delete();
                         }
                     } else {
-                        $record = $record ?: new ProductLocationPrice($key);
-                        $record->forceFill([$field => $after, 'updated_by' => Auth::id()])->save();
+                        $record = $record ?: new ProductLocationPrice();
+                        $record->forceFill($key + [$field => $after, 'updated_by' => Auth::id()])->save();
                     }
                 }
                 DB::table('product_price_change_audits')->insert([
@@ -127,7 +133,8 @@ class BulkProductPriceService
         $scope = $data['scope'];
         $base = (float) ($product->{$field} ?? 0);
         $key = ['organization_id' => $org, 'product_id' => $product->id, 'scope' => $scope,
-            'store_id' => $data['store_id'] ?? null, 'inventory_id' => $data['inventory_id'] ?? null];
+            'store_id' => $data['store_id'] ?? null, 'inventory_id' => $data['inventory_id'] ?? null,
+            'location_key' => ($data['store_id'] ?? '-').'|'.($data['inventory_id'] ?? '-')];
         $record = $scope === 'global' ? null : ProductLocationPrice::where($key)->first();
         $override = $record && $record->{$field} !== null;
         if ($scope === 'global') $current = $base;
@@ -146,8 +153,10 @@ class BulkProductPriceService
         };
         $localOverrides = ($scope === 'global' && !empty($data['overwrite_local']))
             ? ProductLocationPrice::where('organization_id', $org)->where('product_id', $product->id)->whereNotNull($field)->get(['id', $field])->toArray() : [];
-        $overridesToOverwrite = count($localOverrides);
-        $overrideFingerprint = Hash::make(json_encode($localOverrides));
+        $legacyOverrides = ($scope === 'global' && !empty($data['overwrite_local']) && $field === 'price')
+            ? DB::table('inventory_details')->where('product_id', $product->id)->whereNotNull('price')->get(['id', 'inventory_id', 'price'])->toArray() : [];
+        $overridesToOverwrite = count($localOverrides) + count($legacyOverrides);
+        $overrideFingerprint = hash('sha256', json_encode([$localOverrides, $legacyOverrides]));
         return ['product_id' => $product->id, 'name' => $product->name, 'sku' => $product->sku,
             'location' => ['scope' => $scope, 'store_id' => $data['store_id'] ?? null, 'inventory_id' => $data['inventory_id'] ?? null],
             'before' => $current, 'after' => $after, 'is_override' => (bool) $override,
