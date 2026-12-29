@@ -124,6 +124,9 @@ Route::prefix('v1')->group(function () {
         // Module: products
         Route::middleware('module:products')->group(function () {
             Route::get('prices', [\App\Http\Controllers\Api\V1\PriceManagementController::class, 'index']);
+            Route::post('prices/bulk/preview', [\App\Http\Controllers\Api\V1\BulkProductPriceController::class, 'preview']);
+            Route::post('prices/bulk/apply', [\App\Http\Controllers\Api\V1\BulkProductPriceController::class, 'apply']);
+            Route::get('prices/{product}/history', [\App\Http\Controllers\Api\V1\BulkProductPriceController::class, 'history']);
             Route::put('prices/{product}/location', [\App\Http\Controllers\Api\V1\PriceManagementController::class, 'updateLocation']);
             Route::apiResource('wholesale-tiers', \App\Http\Controllers\Api\V1\WholesaleTierController::class)->except(['show']);
             Route::get('wholesale-tiers/{tier}/rules', [\App\Http\Controllers\Api\V1\WholesaleTierController::class, 'rules']);
