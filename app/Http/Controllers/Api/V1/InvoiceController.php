@@ -392,7 +392,7 @@ class InvoiceController extends Controller
 
         // Resolve product prices and promotions on the server, never from a submitted price.
         $productArray = app(\App\Services\ProductPricingService::class)->apply(
-            $productArray, $orgId, $request->client_id, $request->invoice_date, $defaultInventoryId
+            $productArray, $orgId, $request->client_id, $request->invoice_date, $defaultInventoryId, $request->store_id
         );
 
         $hasFreeItems = false;
@@ -450,6 +450,7 @@ class InvoiceController extends Controller
                     'tax' => $product['tax'] ?? 0,
                     'grand_total' => $product['grand_total'] ?? ($price * $qty),
                     'price_tier' => $product['price_tier'] ?? 'retail',
+                    'wholesale_tier_id' => $product['wholesale_tier_id'] ?? null,
                     'promotion_id' => $product['promotion_id'] ?? null,
                     'pricing_snapshot' => $product['pricing_snapshot'] ?? null,
                 ];
@@ -507,6 +508,7 @@ class InvoiceController extends Controller
                 'tax' => $product['tax'] ?? 0,
                 'grand_total' => $product['grand_total'] ?? ($price * $qty),
                 'price_tier' => $product['price_tier'] ?? 'retail',
+                    'wholesale_tier_id' => $product['wholesale_tier_id'] ?? null,
                 'promotion_id' => $product['promotion_id'] ?? null,
                 'pricing_snapshot' => $product['pricing_snapshot'] ?? null,
             ];
@@ -739,6 +741,7 @@ class InvoiceController extends Controller
                 'grand_total' => $product['grand_total'] ?? $product['total'],
                 'sort_order' => $index,
                 'price_tier' => $product['price_tier'] ?? 'retail',
+                    'wholesale_tier_id' => $product['wholesale_tier_id'] ?? null,
                 'promotion_id' => $product['promotion_id'] ?? null,
                 'pricing_snapshot' => $product['pricing_snapshot'] ?? null,
             ]);

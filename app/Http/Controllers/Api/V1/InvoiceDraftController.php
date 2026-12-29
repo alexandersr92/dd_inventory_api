@@ -142,7 +142,7 @@ class InvoiceDraftController extends Controller
             ? $request->products
             : json_decode($request->products, true, 512, JSON_THROW_ON_ERROR);
         $productArray = app(\App\Services\ProductPricingService::class)->apply(
-            $productArray, $orgId, $request->client_id, $request->invoice_date, $defaultInventoryId
+            $productArray, $orgId, $request->client_id, $request->invoice_date, $defaultInventoryId, $store->id
         );
 
         $hasFreeItems = false;
@@ -229,6 +229,7 @@ class InvoiceDraftController extends Controller
                     'grand_total' => $item['grand_total'],
                     'sort_order' => $index,
                     'price_tier' => $item['price_tier'] ?? 'retail',
+                    'wholesale_tier_id' => $item['wholesale_tier_id'] ?? null,
                     'promotion_id' => $item['promotion_id'] ?? null,
                     'pricing_snapshot' => $item['pricing_snapshot'] ?? null,
                 ]);
@@ -423,7 +424,7 @@ class InvoiceDraftController extends Controller
 
             $defaultInventoryId = $this->resolveDefaultInventoryId($orgId, $draft->store_id, $request->inventory_id);
             $productArray = app(\App\Services\ProductPricingService::class)->apply(
-                $productArray, $orgId, $request->input('client_id', $draft->client_id), $draft->invoice_date, $defaultInventoryId
+                $productArray, $orgId, $request->input('client_id', $draft->client_id), $draft->invoice_date, $defaultInventoryId, $draft->store_id
             );
             $processed = $this->processProductItems($productArray, $orgId, $defaultInventoryId);
             $processedProducts = $processed['items'];
@@ -454,6 +455,7 @@ class InvoiceDraftController extends Controller
                     'grand_total' => $item['grand_total'],
                     'sort_order' => $index,
                     'price_tier' => $item['price_tier'] ?? 'retail',
+                    'wholesale_tier_id' => $item['wholesale_tier_id'] ?? null,
                     'promotion_id' => $item['promotion_id'] ?? null,
                     'pricing_snapshot' => $item['pricing_snapshot'] ?? null,
                 ]);
@@ -649,7 +651,7 @@ class InvoiceDraftController extends Controller
             $stored = $details->filter(fn ($line) => $line->item_type !== 'free')->values();
             $fresh = app(\App\Services\ProductPricingService::class)->apply(
                 $stored->map(fn ($line) => $line->only(['item_type', 'product_id', 'inventory_id', 'quantity', 'price', 'discount', 'tax', 'price_tier', 'promotion_id', 'pricing_snapshot']))->all(),
-                $orgId, $clientId
+                $orgId, $clientId, null, null, $draft->store_id
             );
             $snapshot = fn ($line) => [
                 $line['item_type'] ?? 'product', $line['product_id'] ?? null, $line['inventory_id'] ?? null,
@@ -959,6 +961,7 @@ class InvoiceDraftController extends Controller
                 'tax' => $itemTax,
                 'grand_total' => $itemGrandTotal,
                 'price_tier' => $product['price_tier'] ?? 'retail',
+                    'wholesale_tier_id' => $product['wholesale_tier_id'] ?? null,
                 'promotion_id' => $product['promotion_id'] ?? null,
                 'pricing_snapshot' => $product['pricing_snapshot'] ?? null,
             ];

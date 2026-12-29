@@ -26,6 +26,7 @@ class InvoiceDetail extends Model
         'grand_total',
         'sort_order',
         'price_tier',
+        'wholesale_tier_id',
         'promotion_id',
         'pricing_snapshot',
     ];
