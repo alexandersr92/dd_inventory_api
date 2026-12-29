@@ -28,6 +28,7 @@ class UpdateProductRequest extends FormRequest
             'description' => ['nullable', 'string'],
             'cost' => ['numeric'],
             'price' => ['numeric'],
+            'wholesale_price' => ['nullable', 'numeric', 'min:0'],
             'min_stock' => ['numeric'],
             'unit_of_measure' => ['string', 'max:255'],
             'inventory' => ['nullable', 'string'],

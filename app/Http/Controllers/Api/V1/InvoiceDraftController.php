@@ -141,6 +141,9 @@ class InvoiceDraftController extends Controller
         $productArray = is_array($request->products)
             ? $request->products
             : json_decode($request->products, true, 512, JSON_THROW_ON_ERROR);
+        $productArray = app(\App\Services\ProductPricingService::class)->apply(
+            $productArray, $orgId, $request->client_id, $request->invoice_date, $defaultInventoryId
+        );
 
         $hasFreeItems = false;
         foreach ($productArray as $p) {
@@ -200,7 +203,8 @@ class InvoiceDraftController extends Controller
         try {
             $processed = $this->processProductItems($productArray, $orgId, $defaultInventoryId);
             $invoiceData['total'] = $processed['total_items'];
-            $invoiceData['grand_total'] = $request->filled('grand_total')
+            $hasServerPricing = collect($processed['items'])->contains(fn ($line) => !empty($line['promotion_id']) || ($line['price_tier'] ?? 'retail') === 'wholesale' || ($line['item_type'] ?? '') === 'gift');
+            $invoiceData['grand_total'] = !$hasServerPricing && $request->filled('grand_total')
                 ? (float) $request->grand_total
                 : $processed['total_amount'] + (float) ($request->tax ?? 0) - (float) ($request->discount ?? 0);
 
@@ -224,6 +228,9 @@ class InvoiceDraftController extends Controller
                     'tax' => $item['tax'],
                     'grand_total' => $item['grand_total'],
                     'sort_order' => $index,
+                    'price_tier' => $item['price_tier'] ?? 'retail',
+                    'promotion_id' => $item['promotion_id'] ?? null,
+                    'pricing_snapshot' => $item['pricing_snapshot'] ?? null,
                 ]);
             }
 
@@ -415,12 +422,16 @@ class InvoiceDraftController extends Controller
             }
 
             $defaultInventoryId = $this->resolveDefaultInventoryId($orgId, $draft->store_id, $request->inventory_id);
+            $productArray = app(\App\Services\ProductPricingService::class)->apply(
+                $productArray, $orgId, $request->input('client_id', $draft->client_id), $draft->invoice_date, $defaultInventoryId
+            );
             $processed = $this->processProductItems($productArray, $orgId, $defaultInventoryId);
             $processedProducts = $processed['items'];
 
             $draft->total = $processed['total_items'];
 
-            if (!$request->filled('grand_total')) {
+            $hasServerPricing = collect($processed['items'])->contains(fn ($line) => !empty($line['promotion_id']) || ($line['price_tier'] ?? 'retail') === 'wholesale' || ($line['item_type'] ?? '') === 'gift');
+            if (!$request->filled('grand_total') || $hasServerPricing) {
                 $draft->grand_total = $processed['total_amount'] + (float) $draft->tax - (float) $draft->discount;
             }
 
@@ -442,6 +453,9 @@ class InvoiceDraftController extends Controller
                     'tax' => $item['tax'],
                     'grand_total' => $item['grand_total'],
                     'sort_order' => $index,
+                    'price_tier' => $item['price_tier'] ?? 'retail',
+                    'promotion_id' => $item['promotion_id'] ?? null,
+                    'pricing_snapshot' => $item['pricing_snapshot'] ?? null,
                 ]);
             }
         }
@@ -901,7 +915,7 @@ class InvoiceDraftController extends Controller
             $totalItems += abs($qty);
 
             $items[] = [
-                'item_type' => 'product',
+                'item_type' => $itemType === 'gift' ? 'gift' : 'product',
                 'description' => null,
                 'product_id' => $prodId,
                 'inventory_id' => $invId,
@@ -912,6 +926,9 @@ class InvoiceDraftController extends Controller
                 'discount' => $itemDiscount,
                 'tax' => $itemTax,
                 'grand_total' => $itemGrandTotal,
+                'price_tier' => $product['price_tier'] ?? 'retail',
+                'promotion_id' => $product['promotion_id'] ?? null,
+                'pricing_snapshot' => $product['pricing_snapshot'] ?? null,
             ];
         }
 

@@ -390,6 +390,11 @@ class InvoiceController extends Controller
             ? $request->products
             : json_decode($request->products, true, 512, JSON_THROW_ON_ERROR);
 
+        // Resolve product prices and promotions on the server, never from a submitted price.
+        $productArray = app(\App\Services\ProductPricingService::class)->apply(
+            $productArray, $orgId, $request->client_id, $request->invoice_date, $defaultInventoryId
+        );
+
         $hasFreeItems = false;
         foreach ($productArray as $p) {
             if (($p['item_type'] ?? '') === 'free') {
@@ -444,6 +449,9 @@ class InvoiceController extends Controller
                     'discount' => $product['discount'] ?? 0,
                     'tax' => $product['tax'] ?? 0,
                     'grand_total' => $product['grand_total'] ?? ($price * $qty),
+                    'price_tier' => $product['price_tier'] ?? 'retail',
+                    'promotion_id' => $product['promotion_id'] ?? null,
+                    'pricing_snapshot' => $product['pricing_snapshot'] ?? null,
                 ];
                 continue;
             }
@@ -498,6 +506,9 @@ class InvoiceController extends Controller
                 'discount' => $product['discount'] ?? 0,
                 'tax' => $product['tax'] ?? 0,
                 'grand_total' => $product['grand_total'] ?? ($price * $qty),
+                'price_tier' => $product['price_tier'] ?? 'retail',
+                'promotion_id' => $product['promotion_id'] ?? null,
+                'pricing_snapshot' => $product['pricing_snapshot'] ?? null,
             ];
         }
 
@@ -578,6 +589,24 @@ class InvoiceController extends Controller
 
         $invoiceData['invoice_number'] = $invoiceNumber;
         $invoiceData['total'] = $totalItems;
+        $hasServerPricing = collect($processedProducts)->contains(fn ($line) =>
+            !empty($line['promotion_id']) || ($line['price_tier'] ?? 'retail') === 'wholesale' || ($line['item_type'] ?? '') === 'gift'
+        );
+        if ($hasServerPricing) {
+            $calculatedGrandTotal = max(0, round(
+                array_sum(array_map(fn ($line) => (float) ($line['grand_total'] ?? 0), $processedProducts))
+                + (float) ($request->tax ?? 0) - (float) ($request->discount ?? 0),
+                2
+            ));
+            $invoiceData['grand_total'] = $calculatedGrandTotal;
+            $request->merge(['grand_total' => $calculatedGrandTotal]);
+            if ($request->payment_method === 'MULTIPLE') {
+                $payments = collect($request->input('payment_metadata.payments', []))->sum(fn ($payment) => (float) ($payment['amount'] ?? 0));
+                if ($payments < $calculatedGrandTotal - 0.05) {
+                    return response()->json(['message' => 'Los pagos no cubren el total actualizado de la factura.'], 400);
+                }
+            }
+        }
 
         if ($isDraft) {
             $invoiceData['invoice_status'] = 'draft';
@@ -690,6 +719,9 @@ class InvoiceController extends Controller
                 'tax' => $product['tax'] ?? 0,
                 'grand_total' => $product['grand_total'] ?? $product['total'],
                 'sort_order' => $index
+                , 'price_tier' => $product['price_tier'] ?? 'retail'
+                , 'promotion_id' => $product['promotion_id'] ?? null
+                , 'pricing_snapshot' => $product['pricing_snapshot'] ?? null
             ]);
 
             // Si es proforma, borrador o concepto libre, no alteramos el inventario
@@ -831,6 +863,14 @@ class InvoiceController extends Controller
     public function replace(StoreInvoiceRequest $request, Invoice $invoice)
     {
         $this->authorize('create', Invoice::class);
+
+        $allowedStores = Auth::user()->allowedStoreIds();
+        if ($allowedStores !== null && (
+            !in_array($invoice->store_id, $allowedStores, true) ||
+            !in_array($request->store_id, $allowedStores, true)
+        )) {
+            return response()->json(['message' => 'No autorizado para esta tienda.'], 403);
+        }
 
         if ($invoice->invoice_status === 'canceled') {
             return response()->json(['message' => 'La factura original ya está anulada.'], 400);

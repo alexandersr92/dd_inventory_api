@@ -123,6 +123,7 @@ Route::prefix('v1')->group(function () {
 
         // Module: products
         Route::middleware('module:products')->group(function () {
+            Route::apiResource('promotions', \App\Http\Controllers\Api\V1\PromotionController::class)->except(['create', 'edit']);
             Route::apiResource('tags', TagController::class)->except(['show']);
             Route::get('categories/tree', [CategoryController::class, 'tree']);
             Route::apiResource('categories', CategoryController::class);
@@ -191,6 +192,7 @@ Route::prefix('v1')->group(function () {
 
         // Module: invoices
         Route::middleware('module:invoices')->group(function () {
+            Route::post('invoices/quote', [\App\Http\Controllers\Api\V1\PromotionController::class, 'quote']);
             // Invoice Drafts (Borradores de facturas)
             Route::get('invoices/drafts', [\App\Http\Controllers\Api\V1\InvoiceDraftController::class, 'index']);
             Route::post('invoices/drafts', [\App\Http\Controllers\Api\V1\InvoiceDraftController::class, 'store']);

@@ -25,6 +25,13 @@ class InvoiceDetail extends Model
         'tax',
         'grand_total',
         'sort_order',
+        'price_tier',
+        'promotion_id',
+        'pricing_snapshot',
+    ];
+
+    protected $casts = [
+        'pricing_snapshot' => 'array',
     ];
 
 
