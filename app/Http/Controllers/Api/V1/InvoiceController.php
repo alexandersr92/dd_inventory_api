@@ -390,6 +390,11 @@ class InvoiceController extends Controller
             ? $request->products
             : json_decode($request->products, true, 512, JSON_THROW_ON_ERROR);
 
+        // Resolve product prices and promotions on the server, never from a submitted price.
+        $productArray = app(\App\Services\ProductPricingService::class)->apply(
+            $productArray, $orgId, $request->client_id, $request->invoice_date, $defaultInventoryId
+        );
+
         $hasFreeItems = false;
         foreach ($productArray as $p) {
             if (($p['item_type'] ?? '') === 'free') {
@@ -444,6 +449,9 @@ class InvoiceController extends Controller
                     'discount' => $product['discount'] ?? 0,
                     'tax' => $product['tax'] ?? 0,
                     'grand_total' => $product['grand_total'] ?? ($price * $qty),
+                    'price_tier' => $product['price_tier'] ?? 'retail',
+                    'promotion_id' => $product['promotion_id'] ?? null,
+                    'pricing_snapshot' => $product['pricing_snapshot'] ?? null,
                 ];
                 continue;
             }
@@ -487,7 +495,7 @@ class InvoiceController extends Controller
             }
 
             $processedProducts[] = [
-                'item_type' => 'product',
+                'item_type' => $itemType === 'gift' ? 'gift' : 'product',
                 'description' => null,
                 'product_id' => $prodId,
                 'inventory_id' => $invId,
@@ -498,10 +506,29 @@ class InvoiceController extends Controller
                 'discount' => $product['discount'] ?? 0,
                 'tax' => $product['tax'] ?? 0,
                 'grand_total' => $product['grand_total'] ?? ($price * $qty),
+                'price_tier' => $product['price_tier'] ?? 'retail',
+                'promotion_id' => $product['promotion_id'] ?? null,
+                'pricing_snapshot' => $product['pricing_snapshot'] ?? null,
             ];
         }
 
         $totalItems = 0;
+
+        // Gifts must come from real stock, including when qualifying and reward rows
+        // share a product/inventory (e.g. 2x1). Lock those rows before the sale.
+        if (!$isDraft && !$isProforma) {
+            $byStock = collect($processedProducts)->filter(fn ($line) => !empty($line['product_id']))
+                ->groupBy(fn ($line) => $line['inventory_id'].'|'.$line['product_id']);
+            foreach ($byStock as $lines) {
+                if (!$lines->contains(fn ($line) => ($line['item_type'] ?? '') === 'gift')) continue;
+                $first = $lines->first();
+                $stock = InventoryDetail::where('inventory_id', $first['inventory_id'])->where('product_id', $first['product_id'])->lockForUpdate()->first();
+                $needed = $lines->sum(fn ($line) => max(0, (float) $line['quantity']));
+                if (!$stock || (float) $stock->quantity < $needed) {
+                    return response()->json(['message' => 'No hay existencias suficientes para entregar la regalía.'], 422);
+                }
+            }
+        }
 
         foreach ($processedProducts as $product) {
             $quantity = $product['quantity'];
@@ -578,6 +605,27 @@ class InvoiceController extends Controller
 
         $invoiceData['invoice_number'] = $invoiceNumber;
         $invoiceData['total'] = $totalItems;
+        $hasServerPricing = collect($processedProducts)->contains(fn ($line) =>
+            !empty($line['promotion_id']) || ($line['price_tier'] ?? 'retail') === 'wholesale' || ($line['item_type'] ?? '') === 'gift'
+        );
+        if ($hasServerPricing || $request->filled('pricing_expected_total')) {
+            $calculatedGrandTotal = max(0, round(
+                array_sum(array_map(fn ($line) => (float) ($line['grand_total'] ?? 0), $processedProducts))
+                + (float) ($request->tax ?? 0) - (float) ($request->discount ?? 0),
+                2
+            ));
+            if ($request->filled('pricing_expected_total') && abs((float)$request->pricing_expected_total - $calculatedGrandTotal) > 0.01) {
+                return response()->json(['message' => 'El total cambió. Confirma los precios actualizados antes de facturar.', 'error_code' => 'PRICING_CHANGED'], 409);
+            }
+            $invoiceData['grand_total'] = $calculatedGrandTotal;
+            $request->merge(['grand_total' => $calculatedGrandTotal]);
+            if ($request->payment_method === 'MULTIPLE') {
+                $payments = collect($request->input('payment_metadata.payments', []))->sum(fn ($payment) => (float) ($payment['amount'] ?? 0));
+                if ($payments < $calculatedGrandTotal - 0.05) {
+                    return response()->json(['message' => 'Los pagos no cubren el total actualizado de la factura.'], 400);
+                }
+            }
+        }
 
         if ($isDraft) {
             $invoiceData['invoice_status'] = 'draft';
@@ -689,7 +737,10 @@ class InvoiceController extends Controller
                 'discount' => $product['discount'] ?? 0,
                 'tax' => $product['tax'] ?? 0,
                 'grand_total' => $product['grand_total'] ?? $product['total'],
-                'sort_order' => $index
+                'sort_order' => $index,
+                'price_tier' => $product['price_tier'] ?? 'retail',
+                'promotion_id' => $product['promotion_id'] ?? null,
+                'pricing_snapshot' => $product['pricing_snapshot'] ?? null,
             ]);
 
             // Si es proforma, borrador o concepto libre, no alteramos el inventario
@@ -832,10 +883,11 @@ class InvoiceController extends Controller
     {
         $this->authorize('create', Invoice::class);
 
-        // Scope both invoices before the old sale can be canceled or its stock restored.
         $allowedStores = Auth::user()->allowedStoreIds();
-        if ($allowedStores !== null && (!in_array($invoice->store_id, $allowedStores, true)
-            || !in_array($request->store_id, $allowedStores, true))) {
+        if ($allowedStores !== null && (
+            !in_array($invoice->store_id, $allowedStores, true) ||
+            !in_array($request->store_id, $allowedStores, true)
+        )) {
             return response()->json(['message' => 'No autorizado para esta tienda.'], 403);
         }
 

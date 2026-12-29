@@ -54,6 +54,9 @@ class InvoiceResource extends JsonResource
                     'tax' => $invoiceDetail->tax,
                     'grand_total' => $invoiceDetail->grand_total,
                     'sort_order' => $invoiceDetail->sort_order,
+                    'price_tier' => $invoiceDetail->price_tier ?? 'retail',
+                    'promotion_id' => $invoiceDetail->promotion_id,
+                    'pricing_snapshot' => $invoiceDetail->pricing_snapshot,
                 ];
             })->toArray(),
         ];

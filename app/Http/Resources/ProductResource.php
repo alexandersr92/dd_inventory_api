@@ -61,6 +61,7 @@ class ProductResource extends JsonResource
             'image' =>  $this->image ? $imageURL : null,
             'cost' => $this->cost,
             'price' => $this->price,
+            'wholesale_price' => $this->wholesale_price,
             'stock' => $totalStock,
             'min_stock' => $this->min_stock,
             'unit_of_measure' => $this->unit_of_measure,
